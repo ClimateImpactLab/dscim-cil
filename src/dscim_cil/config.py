@@ -688,9 +688,9 @@ def _validate_menu(
                 )
 
     for weitzman in menu.get("weitzman_parameter", []):
-        if not isinstance(weitzman, int | float) or weitzman <= 0:
+        if not isinstance(weitzman, int | float) or weitzman < 0:
             errors.append(
-                f"weitzman_parameter entries must be positive numbers, got "
+                f"weitzman_parameter entries must be non-negative numbers, got "
                 f"{weitzman!r} (values <= 1 are consumption shares, > 1 "
                 f"absolute; main_recipe.py weitzman_min)"
             )

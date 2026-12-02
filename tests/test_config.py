@@ -199,6 +199,18 @@ def test_clip_gmsl_requires_gmsl_quadratic_formula():
     assert "clip_gmsl" in errors_of(config)  # AMEL_m0 formula is anomaly-only
 
 
+def test_weitzman_parameter_accepts_zero():
+    config = ssp_config()
+    config["menu"]["weitzman_parameter"] = [0, 0.1]
+    assert validate_config(config) == []
+
+
+def test_weitzman_parameter_rejects_negative():
+    config = ssp_config()
+    config["menu"]["weitzman_parameter"] = [-0.1]
+    assert "non-negative" in errors_of(config)
+
+
 def test_equity_cannot_be_reduced():
     config = ssp_config()
     config["reduce"]["recipes"] = ["equity"]

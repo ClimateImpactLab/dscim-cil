@@ -640,6 +640,7 @@ _OPTIONS = (
         "weitzman_parameter",
         "Bottom-coding thresholds; each value <= 1 is a share of "
         "no-climate-change global consumption, > 1 an absolute value. "
+        "0 leaves positive consumption unchanged. "
         "Values become string coordinates in outputs.",
         ("fair",),
         (0.1, 0.5),
