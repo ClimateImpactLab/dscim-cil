@@ -6,10 +6,10 @@ requires-python = ">=3.12"
 dependencies = ["click>=8.1", "pyyaml>=6.0", "rich>=13.0"]
 
 [project.optional-dependencies]
-# dscim pinned to the main commit the test suite runs against. To use
+# dscim pinned to the commit the test suite runs against. To use
 # a different dscim, skip the extra and install your version instead.
 run = [
-    "dscim @ git+https://github.com/ClimateImpactLab/dscim@6a1f4d7e5ebe87653f149460a9585951ed0f3b06",
+    "dscim @ git+https://github.com/ClimateImpactLab/dscim@a4a67d5fa890cc17e65fa11167dd5122aa19e23c",
 ]
 
 [project.scripts]

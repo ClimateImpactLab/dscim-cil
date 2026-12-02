@@ -47,8 +47,8 @@ __all__ = [
     "sum_sectors",
 ]
 
-# The dscim main commit the test suite runs against.
-TESTED_DSCIM_COMMIT = "6a1f4d7e"
+# The dscim commit the test suite runs against.
+TESTED_DSCIM_COMMIT = "a4a67d5f"
 
 logger = logging.getLogger(__name__)
 

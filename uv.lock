@@ -753,8 +753,8 @@ wheels = [
 
 [[package]]
 name = "dscim"
-version = "0.7.1.dev31+g6a1f4d7e5"
-source = { git = "https://github.com/ClimateImpactLab/dscim?rev=6a1f4d7e5ebe87653f149460a9585951ed0f3b06#6a1f4d7e5ebe87653f149460a9585951ed0f3b06" }
+version = "0.7.1.dev96+ga4a67d5fa"
+source = { git = "https://github.com/ClimateImpactLab/dscim?rev=a4a67d5fa890cc17e65fa11167dd5122aa19e23c#a4a67d5fa890cc17e65fa11167dd5122aa19e23c" }
 dependencies = [
     { name = "dask", extra = ["array", "distributed"] },
     { name = "h5netcdf" },
@@ -767,6 +767,7 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pyyaml" },
     { name = "requests" },
+    { name = "scipy" },
     { name = "statsmodels" },
     { name = "xarray" },
     { name = "zarr" },
@@ -812,7 +813,7 @@ tests = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
-    { name = "dscim", marker = "extra == 'run'", git = "https://github.com/ClimateImpactLab/dscim?rev=6a1f4d7e5ebe87653f149460a9585951ed0f3b06" },
+    { name = "dscim", marker = "extra == 'run'", git = "https://github.com/ClimateImpactLab/dscim?rev=a4a67d5fa890cc17e65fa11167dd5122aa19e23c" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.0" },
 ]
