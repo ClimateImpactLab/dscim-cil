@@ -1,0 +1,50 @@
+# labor L3 under dscim-cil (2026-12-02): the 2026-12-01 L3 run,
+# baseline/labor/2026-12-01/scripts/labor_scc_range_full_uncertainty.candidate.yaml,
+# in the dscim-cil schema. run_ssps(labor, 2020, adding_up/constant_model_collapsed,
+# eta 2.0 rho 0.0, order scc) with quantreg. fit_type quantreg is catalogued
+# unsupported, so run needs --allow-unsupported. Reads production's full-cloud
+# reduced stores read only; writes only under results/L3.
+
+mode: ssp
+
+climate:
+  gases: [CO2_Fossil]
+  gmsl_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/coastal_gmsl_v0.20.zarr
+  gmst_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/GMTanom_all_temp_2001_2010_smooth.csv
+  gmst_fair_path: /project/cil/home_dirs/davidrzhdu/rcp_rwf-tau4-dTlt0-ecs990-filtered_control_pulse_temperatures_v2.2_newformat-1.nc
+  gmsl_fair_path: /project/cil/gcp/integration/gmsl_pulse_fixed.nc4
+  damages_pulse_conversion_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/AR5/archive/scenario_rcp45-rcp85-ssp245-ssp460-ssp370_CO2_Fossil-CH4-N2O_conversion_pulseyears_2020-2100_5yrincrements_v3.0_newformat.nc
+  ecs_mask_path: null
+  emission_scenarios: [rcp85, rcp45]
+
+econ:
+  path: /project/cil/gcp/integration_replication/inputs/econ/raw/integration-econ-bc39.zarr
+
+paths:
+  reduced_damages_library: /project/cil/gcp/integration_replication_RCC/reduced_damages_labor_old_mc_fullcloud
+  results: /project/cil/home_dirs/scadavidsanchez/projects/dscim_harmonize/baseline/labor/2026-12-02/results/L3/AR6_ssp
+
+sectors:
+  labor:
+    histclim: histclim_rebased_new
+    delta: delta_rebased_new
+    sector_path: /project/cil/sacagawea_shares/gcp/integration/float32/sectoral_ir_damages_replication_2/labor_data_old_mc/old_mc.zarr/
+    formula: "damages ~ -1 + anomaly + np.power(anomaly, 2)"
+
+menu:
+  fit_type: quantreg
+  fair_aggregation: []
+  subset_dict:
+    ssp: [SSP2, SSP3, SSP4]
+  weitzman_parameter: [0, 0.1]
+  save_files:
+    - full_uncertainty_iqr
+
+sweep:
+  sectors: [labor]
+  pulse_years: [2020]
+  menu_pairs:
+    - {recipe: adding_up, discounting: constant_model_collapsed}
+  eta_rho: [[2.0, 0.0]]
+  masks: [null]
+  fair_dims: [[simulation]]

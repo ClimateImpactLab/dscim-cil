@@ -1,0 +1,63 @@
+# labor L2 on generated fixtures: the settings of L2_ols.yml over the tiny
+# inputs tests/fixture_factory.py writes, so the run takes seconds and needs
+# no cluster. The menu and sweep blocks are L2's except subset_dict; the
+# lines marked "differs from L2" are the only other changes. The numbers it
+# produces are not labor's SCC.
+# Paths are relative to the data directory labor.ipynb generates; run the
+# commands from there.
+
+mode: ssp
+
+climate:
+  gases: [CO2_Fossil]
+  # differs from L2: the fixtures carry no GMSL files. L2 sets
+  # gmsl_fair_path, so dscim there also loads the FaIR GMSL anomalies and
+  # combines them with GMST (simple_storage.py Climate.anomalies); this
+  # run takes the GMST-only branch. labor's formula uses anomaly only.
+  # gmsl_path is read only for coastal (slr) sectors.
+  gmsl_path: ""
+  gmst_path: gmst.csv                       # differs from L2: fixture file
+  gmst_fair_path: fair.nc                   # differs from L2: fixture file
+  damages_pulse_conversion_path: conversion.nc  # differs from L2: fixture file
+  ecs_mask_path: null
+  emission_scenarios: [rcp85, rcp45]
+
+econ:
+  path: econ.zarr                           # differs from L2: fixture file
+
+paths:
+  reduced_damages_library: reduced          # differs from L2: fixture library
+  results: results                          # differs from L2
+
+sectors:
+  labor:
+    histclim: histclim_rebased_new
+    delta: delta_rebased_new
+    # differs from L2. sector_path, histclim and delta are read only by
+    # reduce, which this demo does not run; this file is not generated.
+    sector_path: labor_damages.zarr
+    formula: "damages ~ -1 + anomaly + np.power(anomaly, 2)"
+
+menu:
+  fair_aggregation: [ce, median_params]
+  subset_dict:
+    ssp: [SSP2, SSP3]                       # differs from L2: the fixtures carry SSP2 and SSP3 only
+  weitzman_parameter: [0, 0.1]
+  save_files:
+    - damage_function_points
+    - damage_function_coefficients
+    - damage_function_fit
+    - global_consumption
+    - marginal_damages
+    - discount_factors
+    - uncollapsed_sccs
+    - scc
+
+sweep:
+  sectors: [labor]
+  pulse_years: [2020]
+  menu_pairs:
+    - {recipe: adding_up, discounting: constant_model_collapsed}
+  eta_rho: [[2.0, 0.0]]
+  masks: [null]
+  fair_dims: [[simulation]]
