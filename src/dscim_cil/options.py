@@ -983,41 +983,55 @@ _OPTIONS = (
         modes=("ssp",),
     ),
     # ------------------------------------------------------------------
-    # Removed surface (not on dscim main)
+    # Regional surface. Not on dscim main @ 6a1f4d7e; cited against the
+    # pinned commit a4a67d5f (integrate-reduce-etas-generalize-df-fit).
     # ------------------------------------------------------------------
     Option(
         "geography",
-        "Regional aggregation level (ir/country/globe).",
-        ("fit",),
+        "Spatial resolution of damages and consumption: globe sums impact "
+        "regions, ir keeps them, country aggregates them to countries.",
+        ("fit", "fair", "discount"),
         None,
-        "absent from main (MainRecipe.__init__ main_recipe.py:77-110); "
-        "exists on generalize_df_fit and the harmonize branch",
-        status="removed",
-        reason="Absent from dscim main's MainRecipe; the regional surface "
-        "exists only on the generalize_df_fit and harmonize branches.",
-        restriction="specification",
+        "a4a67d5f main_recipe.py:135,228 (MainRecipe.__init__, "
+        "normalize_geography); simple_storage.py:11 GEOGRAPHIES",
+        values=(
+            _v("globe"),
+            _v("ir"),
+            _v("country"),
+            _v(
+                "global",
+                status="removed",
+                reason="Deprecated alias of globe in dscim; dscim-cil takes "
+                "the canonical spelling only.",
+                citation="a4a67d5f simple_storage.py normalize_geography",
+                restriction="specification",
+            ),
+        ),
     ),
     Option(
         "individual_region",
-        "Single-region subsetting used by the regional-SCC SLURM fan-out.",
-        ("fit",),
+        "Single impact region to compute, under geography ir; the "
+        "regional-SCC fan-out sets one per job.",
+        ("fit", "fair"),
         None,
-        "absent from main; consumed on generalize_df_fit "
-        "(regional-scc data/SCCs/3_ir_sccs.py)",
-        status="removed",
-        reason="Not on dscim main.",
-        restriction="specification",
+        "a4a67d5f main_recipe.py:136,238-247 (ignored with a warning under globe)",
     ),
     Option(
         "country_mapping_path",
-        "ISO mapping CSV for country aggregation (named country_ISOs on "
-        "generalize_df_fit).",
-        ("fit",),
+        "Csv mapping impact-region ISO prefixes to countries (columns ISO, "
+        "MatchedISO); required under geography country.",
+        ("fit", "fair"),
         None,
-        "absent from main; named country_ISOs on generalize_df_fit",
-        status="removed",
-        reason="Not on dscim main.",
-        restriction="specification",
+        "a4a67d5f main_recipe.py:137,231-233; simple_storage.py "
+        "resolve_country_mapping_path",
+    ),
+    Option(
+        "country_ISOs",
+        "Older name of country_mapping_path; dscim accepts it with a "
+        "DeprecationWarning.",
+        ("fit", "fair"),
+        None,
+        "a4a67d5f simple_storage.py resolve_country_mapping_path",
     ),
 )
 

@@ -82,7 +82,13 @@ MENU_KEYS = (
     "full_uncertainty_quantiles",
     "quantreg_quantiles",
     "quantreg_weights",
+    "geography",
+    "individual_region",
+    "country_mapping_path",
+    "country_ISOs",
 )
+
+GEOGRAPHIES = ("globe", "ir", "country")
 
 CLIMATE_KEYS = (
     "gases",
@@ -540,7 +546,6 @@ def _validate_climate(config: dict, errors: list[str]) -> None:
     if not isinstance(climate, dict):
         errors.append("climate block is required and must be a mapping")
         return
-    removed = ("geography", "individual_region", "country_mapping_path", "country_ISOs")
     for key in climate:
         if key in ("ecs_mask_name",):
             errors.append(
@@ -549,12 +554,6 @@ def _validate_climate(config: dict, errors: list[str]) -> None:
             )
         elif key not in CLIMATE_KEYS:
             errors.append(f"unknown climate key {key!r}{_suggest(key, CLIMATE_KEYS)}")
-    for key in removed:
-        if key in config.get("sectors", {}) or key in climate or key in _menu(config):
-            errors.append(
-                f"{key!r} is not on dscim main: the regional surface exists "
-                f"only on the generalize_df_fit branch"
-            )
     if not climate.get("gmst_fair_path"):
         errors.append(
             "climate.gmst_fair_path is required (Climate has no default; "
@@ -720,6 +719,59 @@ def _validate_menu(
                     f"{key} entries must be within [0, 1], got {quantile!r} "
                     f"(utils/utils.py get_weights raises RuntimeError)"
                 )
+
+    _validate_geography(config, errors)
+
+
+def _validate_geography(config: dict, errors: list[str]) -> None:
+    menu = _menu(config)
+    geography = menu.get("geography") or "globe"
+    if geography not in GEOGRAPHIES:
+        errors.append(
+            f"geography {geography!r} is not one of {list(GEOGRAPHIES)} "
+            f"(simple_storage.py GEOGRAPHIES; 'global' is dscim's deprecated "
+            f"alias of 'globe')" + _suggest(str(geography), GEOGRAPHIES)
+        )
+        return
+    if menu.get("individual_region") is not None and geography != "ir":
+        errors.append(
+            f"individual_region needs geography 'ir', got {geography!r}; "
+            f"dscim ignores it under globe with a warning "
+            f"(main_recipe.py:238-247)"
+        )
+    if menu.get("country_mapping_path") and menu.get("country_ISOs"):
+        errors.append(
+            "set one of country_mapping_path and country_ISOs "
+            "(the older name of the same csv)"
+        )
+    if geography == "country" and not (
+        menu.get("country_mapping_path") or menu.get("country_ISOs")
+    ):
+        errors.append(
+            "geography 'country' needs country_mapping_path, the csv "
+            "mapping impact regions to countries (main_recipe.py "
+            "_aggregate_by_geography)"
+        )
+    if geography == "globe":
+        return
+    fitted = [
+        sector
+        for sector in _swept_sectors(config)
+        if "damage_function_path" not in config.get("sectors", {}).get(sector, {})
+    ]
+    if fitted:
+        errors.append(
+            f"geography {geography!r} needs precomputed coefficients "
+            f"(damage_function_path) on every swept sector; {fitted} would be "
+            f"fitted, and dscim's damage_function_calculation reads only the "
+            f"globe DataFrame points (main_recipe.py damage_function_calculation)"
+        )
+    pairs = config.get("sweep", {}).get("menu_pairs", [])
+    if any(isinstance(p, dict) and p.get("recipe") == "equity" for p in pairs):
+        errors.append(
+            f"the equity recipe supports geography 'globe' only, got "
+            f"{geography!r} (equity.py SUPPORTED_GEOGRAPHIES)"
+        )
 
 
 def _validate_sweep(
@@ -986,14 +1038,18 @@ def save_path_for(config: dict, run: Run) -> str:
     """Build a run's save path.
 
     ``{results}/{sector}/{pulse_year}/{mask}`` with ``unmasked`` for no
-    mask, plus a ``fair_collapsed_*`` suffix for non-default fair_dims
-    (utils/menu_runs.py:48-70).
+    mask, a ``fair_collapsed_*`` segment for non-default fair_dims
+    (utils/menu_runs.py:48-70), and ``individual_region`` when set, so
+    single-region runs never share files.
     """
     root = config["paths"]["results"]
     path = os.path.join(root, run.sector, str(run.pulse_year), run.mask or "unmasked")
     if list(run.fair_dims) != ["simulation"]:
         extra = "_".join(d for d in run.fair_dims if d != "simulation")
         path = os.path.join(path, f"fair_collapsed_{extra}")
+    region = _menu(config).get("individual_region")
+    if region is not None:
+        path = os.path.join(path, str(region))
     return path
 
 
@@ -1060,6 +1116,11 @@ def run_inputs(config: dict, run: Run) -> list[Input]:
                 Input(climate.get("gmsl_path") or "", "climate (GMSL fitting)")
             )
 
+    menu = _menu(config)
+    mapping = menu.get("country_mapping_path") or menu.get("country_ISOs")
+    if mapping:
+        entries.append(Input(mapping, "country mapping"))
+
     if not fits:
         producer = EXTERNAL
         combine = config.get("combine")
@@ -1107,14 +1168,21 @@ def output_path(config: dict, run: Run, product: str) -> str:
     """Return the file dscim's save decorator writes ``product`` to.
 
     ``{save_path}/{recipe}_{discounting}_eta{eta}_rho{rho}_{product}
-    {filename_suffix}.{ext}`` (decorators.py save). damage_function_points
-    is a DataFrame, saved as csv (main_recipe.py damage_function_points);
+    {filename_suffix}.{ext}`` (decorators.py save). The extension follows
+    the returned type: damage_function_points is a DataFrame, saved as
+    csv, under geography globe and an xarray Dataset, saved as nc4,
+    under any other geography (main_recipe.py damage_function_points);
     every other product is nc4.
     """
-    extension = "csv" if product == "damage_function_points" else "nc4"
+    menu = _menu(config)
+    tabular = (
+        product == "damage_function_points"
+        and (menu.get("geography") or "globe") == "globe"
+    )
+    extension = "csv" if tabular else "nc4"
     name = (
         f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}_{product}"
-        f"{_menu(config).get('filename_suffix', '')}.{extension}"
+        f"{menu.get('filename_suffix', '')}.{extension}"
     )
     return os.path.join(save_path_for(config, run), name)
 

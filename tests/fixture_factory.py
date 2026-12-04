@@ -509,3 +509,32 @@ def write_ecs_mask(path) -> str:
     target = str(path / "ecs_mask.nc4")
     ds.to_netcdf(target)
     return target
+
+
+def write_regional_coefficients(path, *, recipe, discounting, eta, rho) -> str:
+    """Write region-indexed coefficients, as the regional notebook does.
+
+    One anomaly quadratic per impact region, region r2 twice as damaging,
+    so a single-region run can be told apart from a global one.
+    """
+    import pathlib
+
+    directory = pathlib.Path(path) / "regional_coefficients"
+    directory.mkdir(parents=True, exist_ok=True)
+    years = np.arange(PULSE_YEAR, 2301)
+    scale = xr.DataArray([1.0, 2.0], coords={"region": REGIONS}, dims="region")
+    trend = xr.DataArray(
+        1.0 + 0.001 * (years - PULSE_YEAR), coords={"year": years}, dims="year"
+    )
+    ds = xr.Dataset(
+        {
+            "anomaly": 1e9 * scale * trend,
+            "np.power(anomaly, 2)": 5e8 * scale * trend,
+        }
+    )
+    target = (
+        directory
+        / f"{recipe}_{discounting}_eta{eta}_rho{rho}_damage_function_coefficients.nc4"
+    )
+    ds.to_netcdf(str(target))
+    return str(directory)

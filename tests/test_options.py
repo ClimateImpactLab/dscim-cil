@@ -77,9 +77,14 @@ def test_every_non_supported_value_has_reason_and_citation():
                 assert value.restriction, (name, value.value)
 
 
-def test_removed_surface_is_catalogued():
-    for name in ("geography", "individual_region", "country_mapping_path"):
-        assert CATALOGUE[name].status == "removed"
+def test_regional_surface_is_supported():
+    for name in (
+        "geography",
+        "individual_region",
+        "country_mapping_path",
+        "country_ISOs",
+    ):
+        assert CATALOGUE[name].status == "supported"
 
 
 def test_every_compatibility_rule_has_a_checker_and_vice_versa():

@@ -270,6 +270,55 @@ def test_preflight_names_suffixed_adding_up_convention(tmp_path):
         runner.preflight(config, runs)
 
 
+def _regional_config(tmp_path, region: str) -> dict:
+    config = fixture_factory.ssp_fixture_config(tmp_path, etas=(2.0,))
+    config["sectors"]["labor"] = {
+        "formula": "damages ~ -1 + anomaly + np.power(anomaly, 2)",
+        "damage_function_path": fixture_factory.write_regional_coefficients(
+            tmp_path,
+            recipe="adding_up",
+            discounting="euler_ramsey",
+            eta=2.0,
+            rho=0.0001,
+        ),
+    }
+    config["menu"].update(
+        {
+            "geography": "ir",
+            "individual_region": region,
+            "fair_aggregation": [],
+            "save_files": ["uncollapsed_marginal_damages"],
+        }
+    )
+    return config
+
+
+def test_regional_keys_reach_dscim(tmp_path):
+    marginal = {}
+    for region in ("r1", "r2"):
+        root = tmp_path / region
+        root.mkdir()
+        config = _regional_config(root, region)
+        assert validate_config(config) == []
+        runs = expand_sweep(config)
+        assert runner.build_kwargs(config, runs[0])["individual_region"] == region
+        lines = runner.execute(config, runs, invocation="test")
+        assert lines[0].startswith("completed")
+        (path,) = run_outputs(config, runs[0])
+        data = xr.open_dataset(path)["marginal_damages"]
+        assert data["region"].item() == region
+        _assert_not_degenerate(data, varying=())
+        marginal[region] = data
+    # r2's coefficients are twice r1's; its marginal damages must differ.
+    assert not np.allclose(marginal["r1"].values, marginal["r2"].values)
+
+
+def test_preflight_rejects_unknown_individual_region(tmp_path):
+    config = _regional_config(tmp_path, "nowhere")
+    with pytest.raises(runner.PreflightError, match="nowhere"):
+        runner.preflight(config, expand_sweep(config))
+
+
 def test_version_warning_fires_only_for_untested_versions(recwarn):
     import warnings as warnings_module
 

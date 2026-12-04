@@ -89,6 +89,10 @@ _MENU_PASSTHROUGH = (
     "full_uncertainty_quantiles",
     "quantreg_quantiles",
     "quantreg_weights",
+    "geography",
+    "individual_region",
+    "country_mapping_path",
+    "country_ISOs",
 )
 
 _DEPENDENCIES = ("dscim", "xarray", "numpy", "pandas", "dask", "zarr", "statsmodels")
@@ -118,7 +122,9 @@ def preflight(config: dict, runs: list[Run]) -> None:
     the FaIR file, FaIR coverage of base_period through ext_end_year
     (an uncovered base period yields all-NaN results with no error),
     GMST coverage of the fit window, discounting membership in the
-    installed dscim's DISCOUNT_TYPES, and reduced-damage naming.
+    installed dscim's DISCOUNT_TYPES, reduced-damage naming, and the
+    regional settings (individual_region in the econ file, the country
+    mapping csv).
     """
     errors: list[str] = []
     mode = config["mode"]
@@ -155,6 +161,17 @@ def preflight(config: dict, runs: list[Run]) -> None:
             f"supply ssp-range socioeconomics"
         )
 
+    menu = config.get("menu", {})
+    region = menu.get("individual_region")
+    if region is not None and region not in set(econ.region.values.tolist()):
+        errors.append(
+            f"individual_region {region!r} is not a region of econ file "
+            f"{econ_path}; dscim selects it from gdp and pop"
+        )
+    mapping = menu.get("country_mapping_path") or menu.get("country_ISOs")
+    if mapping and not os.path.exists(mapping):
+        errors.append(f"country mapping csv {mapping} does not exist")
+
     fair_path = config["climate"]["gmst_fair_path"]
     try:
         fair = xr.open_dataset(fair_path)
@@ -179,7 +196,6 @@ def preflight(config: dict, runs: list[Run]) -> None:
                     f"(available: {sorted(available_gases)})"
                 )
 
-    menu = config.get("menu", {})
     base_period = config["climate"].get("base_period") or (2001, 2010)
     horizon = menu.get("ext_end_year", 2300)
     fair_years = (int(fair.year.min()), int(fair.year.max()))

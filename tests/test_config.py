@@ -245,10 +245,56 @@ def test_rff_rejects_reduce_block():
     assert "reduce" in errors_of(config)
 
 
-def test_removed_regional_surface_is_a_known_gap_error():
+def regional_config() -> dict:
+    config = rff_config()
+    config["mode"] = "ssp"
+    config["climate"]["gmst_path"] = "/c/gmst.csv"
+    config["climate"]["emission_scenarios"] = ["ssp245", "ssp370"]
+    config["menu"].update({"geography": "ir", "individual_region": "USA.14.608"})
+    return config
+
+
+def test_regional_keys_are_accepted():
+    assert validate_config(regional_config()) == []
+    config = regional_config()
+    config["menu"].update(
+        {"geography": "country", "country_mapping_path": "/m/matched_CIL_ISO.csv"}
+    )
+    del config["menu"]["individual_region"]
+    assert validate_config(config) == []
+    config["menu"]["country_ISOs"] = config["menu"].pop("country_mapping_path")
+    assert validate_config(config) == []
+
+
+def test_geography_must_be_canonical():
+    config = regional_config()
+    config["menu"]["geography"] = "global"
+    assert "'globe'" in errors_of(config)
+
+
+def test_individual_region_needs_ir():
+    config = regional_config()
+    config["menu"]["geography"] = "globe"
+    assert "needs geography 'ir'" in errors_of(config)
+
+
+def test_country_geography_needs_mapping():
+    config = regional_config()
+    config["menu"]["geography"] = "country"
+    del config["menu"]["individual_region"]
+    assert "country_mapping_path" in errors_of(config)
+
+
+def test_regional_geography_cannot_fit():
     config = ssp_config()
     config["menu"]["geography"] = "ir"
-    assert "generalize_df_fit" in errors_of(config)
+    assert "damage_function_calculation" in errors_of(config)
+
+
+def test_regional_keys_are_menu_keys_not_climate_keys():
+    config = regional_config()
+    config["climate"]["geography"] = config["menu"].pop("geography")
+    assert "unknown climate key 'geography'" in errors_of(config)
 
 
 def test_sweep_expansion_count_and_axes():
@@ -350,6 +396,15 @@ def test_points_artifact_is_csv():
     run = expand_sweep(config)[0]
     extensions = {path.rsplit(".", 1)[1] for path in run_outputs(config, run)}
     assert extensions == {"csv", "nc4"}
+
+
+def test_points_artifact_is_netcdf_under_regional_geography():
+    config = ssp_config()
+    config["menu"]["geography"] = "country"
+    run = expand_sweep(config)[0]
+    assert output_path(config, run, "damage_function_points").endswith(
+        "_damage_function_points.nc4"
+    )
 
 
 def test_output_path_carries_filename_suffix():
@@ -597,7 +652,7 @@ def test_effective_settings_without_config_shows_requirements():
     assert rows["eta"] == (1.421158116, "required: you must set this")
     assert rows["fit_type"][1] == "default"
     assert rows["scc_quantiles"][1] == "dead"
-    assert rows["geography"][1] == "removed"
+    assert rows["geography"] == (None, "default")
 
 
 def test_config_provenance_covers_defaults():
