@@ -7,7 +7,9 @@ from dscim_cil.config import (
     apply_overrides,
     apply_selectors,
     expand_sweep,
+    output_path,
     plan_steps,
+    produced_products,
     render_summary,
     resolved_config,
     run_inputs,
@@ -348,6 +350,74 @@ def test_points_artifact_is_csv():
     run = expand_sweep(config)[0]
     extensions = {path.rsplit(".", 1)[1] for path in run_outputs(config, run)}
     assert extensions == {"csv", "nc4"}
+
+
+def test_output_path_carries_filename_suffix():
+    config = ssp_config()
+    config["menu"]["filename_suffix"] = "_v2"
+    run = expand_sweep(config)[0]
+    assert output_path(config, run, "scc").endswith("_scc_v2.nc4")
+
+
+def test_constant_discounting_produces_no_discount_factors():
+    config = ssp_config()
+    config["sweep"]["menu_pairs"] = [{"recipe": "adding_up", "discounting": "constant"}]
+    run = expand_sweep(config)[0]
+    products = produced_products(config, run)
+    assert "discount_factors" not in products
+    assert "uncollapsed_discount_factors" in products
+    assert "scc" in products
+
+
+def test_quantreg_produces_iqr_and_no_uncollapsed_streams():
+    config = ssp_config()
+    config["menu"]["fit_type"] = "quantreg"
+    config["menu"]["save_files"] = [
+        "uncollapsed_marginal_damages",
+        "uncollapsed_discount_factors",
+        "uncollapsed_sccs",
+        "full_uncertainty_iqr",
+        "stat_uncertainty_iqr",
+    ]
+    run = expand_sweep(config)[0]
+    assert produced_products(config, run) == [
+        "uncollapsed_sccs",
+        "full_uncertainty_iqr",
+        "stat_uncertainty_iqr",
+    ]
+    config["menu"]["fair_aggregation"] = []
+    assert produced_products(config, run) == [
+        "uncollapsed_sccs",
+        "full_uncertainty_iqr",
+    ]
+
+
+def test_empty_fair_aggregation_produces_no_collapsed_outputs():
+    config = ssp_config()
+    config["menu"]["fair_aggregation"] = []
+    run = expand_sweep(config)[0]
+    products = produced_products(config, run)
+    for product in ("scc", "marginal_damages", "discount_factors"):
+        assert product not in products
+    assert "uncollapsed_marginal_damages" in products
+
+
+def test_coefficient_runs_produce_no_points_and_fit_only_if_supplied(tmp_path):
+    config = rff_config()
+    config["sectors"]["CAMEL_m1_c0.20"]["damage_function_path"] = str(tmp_path)
+    config["menu"]["save_files"] = [
+        "damage_function_points",
+        "damage_function_coefficients",
+        "damage_function_fit",
+    ]
+    run = expand_sweep(config)[0]
+    assert produced_products(config, run) == ["damage_function_coefficients"]
+    stem = f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}"
+    (tmp_path / f"{stem}_damage_function_fit.nc4").touch()
+    assert produced_products(config, run) == [
+        "damage_function_coefficients",
+        "damage_function_fit",
+    ]
 
 
 def test_selectors_filter_configured_sweep():

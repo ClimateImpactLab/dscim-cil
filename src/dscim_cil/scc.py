@@ -11,7 +11,7 @@ import os
 
 import xarray as xr
 
-from dscim_cil.config import Run, expand_sweep, save_path_for
+from dscim_cil.config import Run, expand_sweep, output_path, save_path_for
 
 __all__ = ["compose"]
 
@@ -27,9 +27,7 @@ def _only_var(dataset: xr.Dataset) -> xr.DataArray:
 
 
 def _run_file(root: str, config: dict, run: Run, artifact: str) -> str:
-    base = save_path_for({**config, "paths": {"results": root}}, run)
-    stem = f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}"
-    return os.path.join(base, f"{stem}_{artifact}.nc4")
+    return output_path({**config, "paths": {"results": root}}, run, artifact)
 
 
 def _collapse_dim(data: xr.DataArray) -> str | None:

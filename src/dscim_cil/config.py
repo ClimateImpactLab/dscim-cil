@@ -37,7 +37,9 @@ __all__ = [
     "effective_settings",
     "expand_sweep",
     "load_config",
+    "output_path",
     "plan_steps",
+    "produced_products",
     "render_plan",
     "render_summary",
     "resolved_config",
@@ -1095,22 +1097,89 @@ def run_inputs(config: dict, run: Run) -> list[Input]:
     return list(seen.values())
 
 
-def run_outputs(config: dict, run: Run) -> list[str]:
-    """List a run's output files.
+# Discounting types for which MainRecipe.__init__ sets
+# stream_discount_factors to None, so discount_factors is never computed
+# (main_recipe.py:318-324).
+CONSTANT_DISCOUNTING = ("constant", "constant_model_collapsed", "constant_gwr")
 
-    Names follow dscim's save decorator (decorators.py:33):
-    ``{recipe}_{discounting}_eta{eta}_rho{rho}_{artifact}`` under the
-    run's save path, one per entry of ``menu.save_files``.
-    damage_function_points is a csv, everything else nc4.
+
+def output_path(config: dict, run: Run, product: str) -> str:
+    """Return the file dscim's save decorator writes ``product`` to.
+
+    ``{save_path}/{recipe}_{discounting}_eta{eta}_rho{rho}_{product}
+    {filename_suffix}.{ext}`` (decorators.py save). damage_function_points
+    is a DataFrame, saved as csv (main_recipe.py damage_function_points);
+    every other product is nc4.
     """
-    save_files = _menu(config).get("save_files", list(DEFAULT_SAVE_FILES))
-    base = save_path_for(config, run)
-    stem = f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}"
-    outputs = []
-    for artifact in save_files:
-        extension = "csv" if artifact == "damage_function_points" else "nc4"
-        outputs.append(os.path.join(base, f"{stem}_{artifact}.{extension}"))
-    return outputs
+    extension = "csv" if product == "damage_function_points" else "nc4"
+    name = (
+        f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}_{product}"
+        f"{_menu(config).get('filename_suffix', '')}.{extension}"
+    )
+    return os.path.join(save_path_for(config, run), name)
+
+
+def produced_products(config: dict, run: Run) -> list[str]:
+    """Return the products this run writes, in ``save_files`` order.
+
+    A product is written when it is in ``menu.save_files`` and
+    ``order_plate`` computes it (main_recipe.py order_plate). What is
+    computed depends on the config:
+
+    - points only when fitting; the fit when fitting, or when the
+      coefficient directory holds a fit file (a missing one is skipped,
+      order_plate catches FileNotFoundError);
+    - nothing past the damage function under order ``damage_function``;
+    - scc and marginal_damages only with a non-empty fair_aggregation,
+      ce_fair_pulse and ce_fair_no_pulse only when it includes ce;
+    - under quantreg, full_uncertainty_iqr and (with aggregations)
+      stat_uncertainty_iqr, and no uncollapsed damages or factors;
+    - under ols, discount_factors only with aggregations and a
+      non-constant discounting type.
+    """
+    menu = _menu(config)
+    block = config["sectors"][run.sector]
+    computed = {"damage_function_coefficients"}
+    if "damage_function_path" not in block:
+        computed |= {"damage_function_points", "damage_function_fit"}
+    else:
+        fit_file = (
+            f"{block['damage_function_path']}/{run.recipe}_{run.discounting}"
+            f"_eta{run.eta}_rho{run.rho}_damage_function_fit.nc4"
+        )
+        if os.path.exists(fit_file):
+            computed.add("damage_function_fit")
+
+    if config.get("order", "scc") == "scc":
+        aggregations = menu.get("fair_aggregation", list(FAIR_AGGREGATIONS))
+        computed |= {
+            "global_consumption",
+            "global_consumption_no_pulse",
+            "global_consumption_pulse",
+            "uncollapsed_sccs",
+        }
+        if aggregations:
+            computed |= {"scc", "marginal_damages"}
+            if "ce" in aggregations:
+                computed |= {"ce_fair_pulse", "ce_fair_no_pulse"}
+        if menu.get("fit_type", "ols") == "quantreg":
+            computed.add("full_uncertainty_iqr")
+            if aggregations:
+                computed.add("stat_uncertainty_iqr")
+        else:
+            computed |= {"uncollapsed_marginal_damages", "uncollapsed_discount_factors"}
+            if aggregations and run.discounting not in CONSTANT_DISCOUNTING:
+                computed.add("discount_factors")
+
+    save_files = menu.get("save_files", list(DEFAULT_SAVE_FILES))
+    return [product for product in save_files if product in computed]
+
+
+def run_outputs(config: dict, run: Run) -> list[str]:
+    """List the files a run writes: its produced products' paths."""
+    return [
+        output_path(config, run, product) for product in produced_products(config, run)
+    ]
 
 
 def plan_steps(config: dict) -> list[PlanStep]:
