@@ -2,12 +2,17 @@
 
 Precedence: catalogue defaults < YAML < command flags < ``-c``
 overrides.
+
+Every function past ``normalize_config`` reads the ``runs:`` form: a
+mapping of run name to run settings (the dscim menu options, plus
+per-sector overrides). A ``menu:`` block is the single run named
+``DEFAULT_RUN``; ``normalize_config`` is the only code that reads it.
 """
 
 import difflib
 import itertools
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import yaml
@@ -27,6 +32,7 @@ from dscim_cil.options import (
 
 __all__ = [
     "COMBINATION_CHECKERS",
+    "DEFAULT_RUN",
     "ConfigError",
     "Input",
     "PlanStep",
@@ -37,7 +43,9 @@ __all__ = [
     "config_provenance",
     "effective_settings",
     "expand_sweep",
+    "fits",
     "load_config",
+    "normalize_config",
     "output_path",
     "plan_steps",
     "produced_products",
@@ -46,7 +54,11 @@ __all__ = [
     "resolved_config",
     "run_inputs",
     "run_outputs",
+    "run_settings",
     "save_path_for",
+    "scc_output_path",
+    "scc_pairs",
+    "sector_block",
     "settings_summary",
     "summary_data",
     "validate_config",
@@ -59,7 +71,7 @@ TOP_LEVEL_KEYS = (
     "paths",
     "aggregates",
     "sectors",
-    "menu",
+    "runs",
     "sweep",
     "reduce",
     "combine",
@@ -90,6 +102,17 @@ MENU_KEYS = (
 )
 
 GEOGRAPHIES = ("globe", "ir", "country")
+
+# A run's settings are the menu keys plus ``sectors``, which overrides
+# sector entries for that run only.
+RUN_KEYS = (*MENU_KEYS, "sectors")
+
+# Sector keys a run may override.
+RUN_SECTOR_KEYS = ("damage_function_path",)
+
+# The name a ``menu:`` block's run gets. Empty, so it adds no path
+# segment: a ``menu:`` config keeps the layout it always had.
+DEFAULT_RUN = ""
 
 CLIMATE_KEYS = (
     "gases",
@@ -124,7 +147,8 @@ class Run:
     """One fully-resolved element of the sweep.
 
     ``eta`` and ``rho`` are one pair from ``sweep.eta_rho``. ``mask`` and
-    ``fair_dims`` apply in ssp mode only.
+    ``fair_dims`` apply in ssp mode only. ``name`` is the run in
+    ``runs:`` whose settings apply.
     """
 
     sector: str
@@ -135,6 +159,12 @@ class Run:
     rho: float
     mask: str | None = None
     fair_dims: tuple[str, ...] = ("simulation",)
+    name: str = DEFAULT_RUN
+
+    @property
+    def label(self) -> str:
+        """The run name for display; the unnamed run shows as default."""
+        return self.name or "default"
 
 
 @dataclass(frozen=True)
@@ -206,6 +236,62 @@ def apply_overrides(config: dict, *, overrides: list[str]) -> dict:
     if errors:
         raise ConfigError(errors)
     return result
+
+
+def normalize_config(config: dict, *, sources: dict[str, str] | None = None) -> dict:
+    """Return the config in the ``runs:`` form every other function reads.
+
+    A ``menu:`` block becomes the single run ``DEFAULT_RUN``, whose empty
+    name adds no path segment, so its outputs stay where they were.
+    Apply after selectors and ``-c`` overrides, so ``-c menu.KEY=VALUE``
+    still reaches the block. ``sources``, when given, has its ``menu.*``
+    keys renamed in place to match. This is the only function that reads
+    ``menu:``.
+    """
+    result = _deep_copy(config)
+    if "menu" in result and "runs" in result:
+        raise ConfigError(
+            ["set menu or runs, not both: menu is shorthand for a single unnamed run"]
+        )
+    result.setdefault("runs", {DEFAULT_RUN: result.pop("menu", None) or {}})
+    if sources is not None:
+        for key in [k for k in sources if k.split(".")[0] == "menu"]:
+            sources[f"runs.{DEFAULT_RUN}{key[len('menu') :]}"] = sources.pop(key)
+    return result
+
+
+def _runs(config: dict) -> dict:
+    runs = config.get("runs")
+    return runs if isinstance(runs, dict) else {}
+
+
+def run_settings(config: dict, name: str) -> dict:
+    """Return the menu settings of run ``name`` (its block minus sectors)."""
+    block = _runs(config).get(name)
+    if not isinstance(block, dict):
+        return {}
+    return {key: value for key, value in block.items() if key != "sectors"}
+
+
+def sector_block(config: dict, name: str, sector: str) -> dict:
+    """Return sector ``sector`` as run ``name`` sees it.
+
+    The top-level entry with the run's ``sectors`` overrides merged over
+    it.
+    """
+    base = config.get("sectors", {}).get(sector)
+    block = _runs(config).get(name)
+    overrides = block.get("sectors") if isinstance(block, dict) else None
+    extra = overrides.get(sector) if isinstance(overrides, dict) else None
+    return {
+        **(base if isinstance(base, dict) else {}),
+        **(extra if isinstance(extra, dict) else {}),
+    }
+
+
+def fits(config: dict, name: str, sector: str) -> bool:
+    """Whether run ``name`` fits ``sector`` (it has no coefficients)."""
+    return "damage_function_path" not in sector_block(config, name, sector)
 
 
 def apply_selectors(
@@ -322,11 +408,14 @@ def _unsupported(
 
 
 # Compatibility checkers, one per options.COMPATIBILITY entry, keyed
-# alike. Each returns an error string or None.
+# alike. Each takes the config and a run name and returns an error
+# string or None; validate_config calls each once per run.
 
 
-def _check_median_params_fair_dims(config: dict) -> str | None:
-    aggregations = _menu(config).get("fair_aggregation", list(FAIR_AGGREGATIONS))
+def _check_median_params_fair_dims(config: dict, name: str) -> str | None:
+    aggregations = run_settings(config, name).get(
+        "fair_aggregation", list(FAIR_AGGREGATIONS)
+    )
     if "median_params" not in aggregations:
         return None
     for dims in config.get("sweep", {}).get("fair_dims", [["simulation"]]):
@@ -340,25 +429,25 @@ def _check_median_params_fair_dims(config: dict) -> str | None:
     return None
 
 
-def _check_clip_gmsl_formula(config: dict) -> str | None:
-    if not _menu(config).get("clip_gmsl", False):
+def _check_clip_gmsl_formula(config: dict, name: str) -> str | None:
+    if not run_settings(config, name).get("clip_gmsl", False):
         return None
     allowed = (
         "damages ~ -1 + anomaly + np.power(anomaly, 2) + gmsl + np.power(gmsl, 2)",
         "damages ~ -1 + gmsl + np.power(gmsl, 2)",
     )
-    for name in _swept_sectors(config):
-        formula = config.get("sectors", {}).get(name, {}).get("formula")
+    for sector in _swept_sectors(config):
+        formula = sector_block(config, name, sector).get("formula")
         if formula not in allowed:
             return (
-                f"clip_gmsl is set but sector {name!r} has formula "
+                f"clip_gmsl is set but sector {sector!r} has formula "
                 f"{formula!r}; clip_gmsl is implemented only for "
                 f"{list(allowed)} (main_recipe.py:264-270)."
             )
     return None
 
 
-def _check_equity_not_reduced(config: dict) -> str | None:
+def _check_equity_not_reduced(config: dict, name: str) -> str | None:
     recipes = config.get("reduce", {}).get("recipes", [])
     if "equity" in recipes:
         return (
@@ -369,7 +458,7 @@ def _check_equity_not_reduced(config: dict) -> str | None:
     return None
 
 
-def _check_rff_emission_scenarios(config: dict) -> str | None:
+def _check_rff_emission_scenarios(config: dict, name: str) -> str | None:
     if config.get("mode") != "rff":
         return None
     scenarios = config.get("climate", {}).get("emission_scenarios", "missing")
@@ -382,13 +471,11 @@ def _check_rff_emission_scenarios(config: dict) -> str | None:
     return None
 
 
-def _check_rff_coefficients(config: dict) -> str | None:
+def _check_rff_coefficients(config: dict, name: str) -> str | None:
     if config.get("mode") != "rff":
         return None
     missing = [
-        name
-        for name in _swept_sectors(config)
-        if "damage_function_path" not in config.get("sectors", {}).get(name, {})
+        sector for sector in _swept_sectors(config) if fits(config, name, sector)
     ]
     if missing:
         return (
@@ -399,7 +486,7 @@ def _check_rff_coefficients(config: dict) -> str | None:
     return None
 
 
-def _check_rff_no_masks(config: dict) -> str | None:
+def _check_rff_no_masks(config: dict, name: str) -> str | None:
     if config.get("mode") != "rff":
         return None
     sweep = config.get("sweep", {})
@@ -412,13 +499,11 @@ def _check_rff_no_masks(config: dict) -> str | None:
     return None
 
 
-def _check_ssp_gmst_path(config: dict) -> str | None:
+def _check_ssp_gmst_path(config: dict, name: str) -> str | None:
     if config.get("mode") != "ssp":
         return None
     fitting = [
-        name
-        for name in _swept_sectors(config)
-        if "damage_function_path" not in config.get("sectors", {}).get(name, {})
+        sector for sector in _swept_sectors(config) if fits(config, name, sector)
     ]
     if fitting and not config.get("climate", {}).get("gmst_path"):
         return (
@@ -429,33 +514,32 @@ def _check_ssp_gmst_path(config: dict) -> str | None:
     return None
 
 
-def _check_gmsl_paths(config: dict) -> str | None:
+def _check_gmsl_paths(config: dict, name: str) -> str | None:
     climate = config.get("climate", {})
-    for name in _swept_sectors(config):
-        block = config.get("sectors", {}).get(name, {})
-        formula = block.get("formula", "")
+    for sector in _swept_sectors(config):
+        formula = sector_block(config, name, sector).get("formula", "")
         if "gmsl" not in formula:
             continue
         if not climate.get("gmsl_fair_path"):
             return (
-                f"sector {name!r} has a gmsl formula but "
+                f"sector {sector!r} has a gmsl formula but "
                 f"climate.gmsl_fair_path is unset; gmsl only becomes an "
                 f"anomaly variable when it is set (simple_storage.py:54)."
             )
-        needs_fit = "damage_function_path" not in block
+        needs_fit = fits(config, name, sector)
         if config.get("mode") == "ssp" and needs_fit and not climate.get("gmsl_path"):
             return (
-                f"sector {name!r} has a gmsl formula and no precomputed "
+                f"sector {sector!r} has a gmsl formula and no precomputed "
                 f"coefficients, so climate.gmsl_path is required for "
                 f"fitting."
             )
     return None
 
 
-def _check_quantreg_lengths(config: dict) -> str | None:
-    menu = _menu(config)
-    quantiles = menu.get("quantreg_quantiles")
-    weights = menu.get("quantreg_weights")
+def _check_quantreg_lengths(config: dict, name: str) -> str | None:
+    settings = run_settings(config, name)
+    quantiles = settings.get("quantreg_quantiles")
+    weights = settings.get("quantreg_weights")
     if quantiles is not None and weights is not None and len(quantiles) != len(weights):
         return (
             f"quantreg_quantiles has {len(quantiles)} entries but "
@@ -478,11 +562,6 @@ COMBINATION_CHECKERS = {
 }
 
 
-def _menu(config: dict) -> dict:
-    menu = config.get("menu", {})
-    return menu if isinstance(menu, dict) else {}
-
-
 def _swept_sectors(config: dict) -> list[str]:
     swept = config.get("sweep", {}).get("sectors", [])
     return list(swept) if isinstance(swept, list) else []
@@ -493,13 +572,35 @@ def _sector_uses_gmsl(config: dict, sector: str) -> bool:
     return "gmsl" in formula
 
 
+def _merge_run_messages(per_run: dict[str, list[str]]) -> list[str]:
+    """Report a message once if every run raises it, else per run.
+
+    A message only some runs raise is prefixed with the run's name, so
+    a ``menu:`` config's messages read as they always did.
+    """
+    raised: dict[str, list[str]] = {}
+    for name, messages in per_run.items():
+        for message in messages:
+            names = raised.setdefault(message, [])
+            if name not in names:
+                names.append(name)
+    merged = []
+    for message, names in raised.items():
+        if len(names) == len(per_run):
+            merged.append(message)
+        else:
+            merged += [f"run {name!r}: {message}" for name in names]
+    return merged
+
+
 def validate_config(config: dict, *, allow_unsupported: bool = False) -> list[str]:
-    """Validate a config; return warnings, raise ConfigError on errors.
+    """Validate a normalized config; return warnings, raise ConfigError.
 
     Covers schema, value-status, and compatibility checks; filesystem
-    existence is reported by the dry-run plan instead. With
-    ``allow_unsupported``, unsupported settings become warnings. The
-    ConfigError carries every error found.
+    existence is reported by the dry-run plan instead. Run settings and
+    compatibility rules are checked per run (see
+    ``_merge_run_messages``). With ``allow_unsupported``, unsupported
+    settings become warnings. The ConfigError carries every error found.
     """
     errors: list[str] = []
     warnings: list[str] = []
@@ -523,19 +624,30 @@ def validate_config(config: dict, *, allow_unsupported: bool = False) -> list[st
     _validate_climate(config, errors)
     _validate_econ(config, errors)
     _validate_paths(config, errors, mode=mode)
-    _validate_sectors(config, errors, mode=mode)
-    _validate_menu(config, errors, warnings, allow_unsupported=allow_unsupported)
+    _validate_sectors(config, errors)
+    names = _validate_run_names(config, errors)
+    run_errors: dict[str, list[str]] = {name: [] for name in names}
+    run_warnings: dict[str, list[str]] = {name: [] for name in names}
+    for name in names:
+        _validate_run(
+            config,
+            name,
+            run_errors[name],
+            run_warnings[name],
+            allow_unsupported=allow_unsupported,
+        )
+        for rule in COMPATIBILITY:
+            if mode not in rule.modes:
+                continue
+            message = COMBINATION_CHECKERS[rule.key](config, name)
+            if message:
+                run_errors[name].append(message)
+    errors += _merge_run_messages(run_errors)
+    warnings += _merge_run_messages(run_warnings)
     _validate_sweep(config, errors, warnings, allow_unsupported=allow_unsupported)
     _validate_reduce(config, errors, mode=mode)
     _validate_combine(config, errors, mode=mode)
     _validate_scc(config, errors)
-
-    for rule in COMPATIBILITY:
-        if mode not in rule.modes:
-            continue
-        message = COMBINATION_CHECKERS[rule.key](config)
-        if message:
-            errors.append(message)
 
     if errors:
         raise ConfigError(errors)
@@ -604,8 +716,9 @@ def _validate_paths(config: dict, errors: list[str], *, mode: str) -> None:
         return
     if mode == "ssp":
         needs_reduced = any(
-            "damage_function_path" not in config.get("sectors", {}).get(name, {})
-            for name in _swept_sectors(config)
+            fits(config, name, sector)
+            for name in _runs(config)
+            for sector in _swept_sectors(config)
         )
         if (needs_reduced or config.get("reduce")) and not paths.get(
             "reduced_damages_library"
@@ -617,7 +730,7 @@ def _validate_paths(config: dict, errors: list[str], *, mode: str) -> None:
             )
 
 
-def _validate_sectors(config: dict, errors: list[str], *, mode: str) -> None:
+def _validate_sectors(config: dict, errors: list[str]) -> None:
     sectors = config.get("sectors")
     if not isinstance(sectors, dict) or not sectors:
         errors.append("sectors block is required and must be a non-empty mapping")
@@ -633,36 +746,95 @@ def _validate_sectors(config: dict, errors: list[str], *, mode: str) -> None:
                 f"12 formulas (main_recipe.py:62-75; exact string match "
                 f"including whitespace)" + _suggest(str(formula), FORMULAS)
             )
-        full = all(key in block for key in ("sector_path", "histclim", "delta"))
-        coefficient_only = "damage_function_path" in block
-        if not full and not coefficient_only:
+
+
+def _validate_run_names(config: dict, errors: list[str]) -> list[str]:
+    """Check the runs mapping and its names; return the valid names.
+
+    A name becomes a path segment, so it must be one. The empty name is
+    the run a ``menu:`` block becomes and cannot share the config with
+    named runs.
+    """
+    runs = config.get("runs")
+    if not isinstance(runs, dict) or not runs:
+        errors.append("runs must be a non-empty mapping of run name to settings")
+        return []
+    names = []
+    for name, block in runs.items():
+        if not isinstance(name, str) or name in (".", "..") or "/" in name:
             errors.append(
-                f"sector {name!r} must have either sector_path+histclim+delta "
-                f"(fitted from reduced damages) or damage_function_path "
-                f"(precomputed coefficients)"
+                f"run name {name!r} must be a string usable as a directory "
+                f"name (no '/', not '.' or '..')"
             )
+        elif name == DEFAULT_RUN and len(runs) > 1:
+            errors.append(
+                "a run name must be non-empty; the unnamed run is what a "
+                "menu block becomes and cannot sit beside named runs"
+            )
+        elif block is not None and not isinstance(block, dict):
+            errors.append(f"run {name!r} must be a mapping of settings")
+        else:
+            names.append(name)
+    return names
 
 
-def _validate_menu(
+def _validate_run(
     config: dict,
+    name: str,
     errors: list[str],
     warnings: list[str],
     *,
     allow_unsupported: bool,
 ) -> None:
-    menu = config.get("menu", {})
-    if not isinstance(menu, dict):
-        errors.append("menu block must be a mapping")
-        return
-    for key in menu:
-        if key not in MENU_KEYS:
-            errors.append(f"unknown menu key {key!r}{_suggest(key, MENU_KEYS)}")
+    block = _runs(config).get(name) or {}
+    for key in block:
+        if key not in RUN_KEYS:
+            errors.append(f"unknown run setting {key!r}{_suggest(key, RUN_KEYS)}")
+    overrides = block.get("sectors", {})
+    if not isinstance(overrides, dict):
+        errors.append("sectors in a run must map sector names to overrides")
+        overrides = {}
+    known = tuple(config.get("sectors", {}) or {})
+    for sector, override in overrides.items():
+        if sector not in known:
+            errors.append(
+                f"sector override {sector!r} names no sector in the sectors "
+                f"block{_suggest(str(sector), known)}"
+            )
+        if not isinstance(override, dict) or set(override) - set(RUN_SECTOR_KEYS):
+            errors.append(
+                f"sector override {sector!r} may set only {list(RUN_SECTOR_KEYS)}"
+            )
+    for sector in known:
+        block_view = sector_block(config, name, sector)
+        full = all(key in block_view for key in ("sector_path", "histclim", "delta"))
+        if not full and "damage_function_path" not in block_view:
+            errors.append(
+                f"sector {sector!r} must have either sector_path+histclim+delta "
+                f"(fitted from reduced damages) or damage_function_path "
+                f"(precomputed coefficients)"
+            )
+    _validate_settings(
+        run_settings(config, name),
+        errors,
+        warnings,
+        allow_unsupported=allow_unsupported,
+    )
+    _validate_geography(config, name, errors)
 
-    fit_type = menu.get("fit_type", "ols")
+
+def _validate_settings(
+    settings: dict,
+    errors: list[str],
+    warnings: list[str],
+    *,
+    allow_unsupported: bool,
+) -> None:
+    fit_type = settings.get("fit_type", "ols")
     entry = CATALOGUE["fit_type"].value(fit_type)
     if entry is None:
         errors.append(
-            f"menu.fit_type {fit_type!r} is not accepted; dscim implements "
+            f"fit_type {fit_type!r} is not accepted; dscim implements "
             f"ols and quantreg only (utils/utils.py modeler)"
         )
     elif entry.status != "supported":
@@ -670,10 +842,10 @@ def _validate_menu(
             errors,
             warnings,
             allow=allow_unsupported,
-            message=f"menu.fit_type {fit_type!r}: {entry.reason} [{entry.citation}]",
+            message=f"fit_type {fit_type!r}: {entry.reason} [{entry.citation}]",
         )
 
-    aggregations = menu.get("fair_aggregation")
+    aggregations = settings.get("fair_aggregation")
     if aggregations is not None:
         for member in aggregations:
             entry = CATALOGUE["fair_aggregation"].value(member)
@@ -689,7 +861,7 @@ def _validate_menu(
                     f"[{entry.citation}]"
                 )
 
-    for weitzman in menu.get("weitzman_parameter", []):
+    for weitzman in settings.get("weitzman_parameter", []):
         if not isinstance(weitzman, int | float) or weitzman < 0:
             errors.append(
                 f"weitzman_parameter entries must be non-negative numbers, got "
@@ -697,16 +869,16 @@ def _validate_menu(
                 f"absolute; main_recipe.py weitzman_min)"
             )
 
-    ext_method = menu.get("ext_method", "global_c_ratio")
+    ext_method = settings.get("ext_method", "global_c_ratio")
     entry = CATALOGUE["ext_method"].value(ext_method)
     if entry is None or entry.status != "supported":
         errors.append(
-            f"menu.ext_method {ext_method!r}: only 'global_c_ratio' is "
+            f"ext_method {ext_method!r}: only 'global_c_ratio' is "
             f"implemented in dscim; other values fall through to "
             f"UnboundLocalError (utils/utils.py model_outputs)"
         )
 
-    for name in menu.get("save_files", []):
+    for name in settings.get("save_files", []):
         if name not in SAVABLE:
             errors.append(
                 f"save_files entry {name!r} is not a savable artifact"
@@ -714,19 +886,17 @@ def _validate_menu(
             )
 
     for key in ("full_uncertainty_quantiles", "quantreg_quantiles"):
-        for quantile in menu.get(key, []):
+        for quantile in settings.get(key, []):
             if not isinstance(quantile, int | float) or not 0 <= quantile <= 1:
                 errors.append(
                     f"{key} entries must be within [0, 1], got {quantile!r} "
                     f"(utils/utils.py get_weights raises RuntimeError)"
                 )
 
-    _validate_geography(config, errors)
 
-
-def _validate_geography(config: dict, errors: list[str]) -> None:
-    menu = _menu(config)
-    geography = menu.get("geography") or "globe"
+def _validate_geography(config: dict, name: str, errors: list[str]) -> None:
+    settings = run_settings(config, name)
+    geography = settings.get("geography") or "globe"
     if geography not in GEOGRAPHIES:
         errors.append(
             f"geography {geography!r} is not one of {list(GEOGRAPHIES)} "
@@ -734,19 +904,19 @@ def _validate_geography(config: dict, errors: list[str]) -> None:
             f"alias of 'globe')" + _suggest(str(geography), GEOGRAPHIES)
         )
         return
-    if menu.get("individual_region") is not None and geography != "ir":
+    if settings.get("individual_region") is not None and geography != "ir":
         errors.append(
             f"individual_region needs geography 'ir', got {geography!r}; "
             f"dscim ignores it under globe with a warning "
             f"(main_recipe.py:238-247)"
         )
-    if menu.get("country_mapping_path") and menu.get("country_ISOs"):
+    if settings.get("country_mapping_path") and settings.get("country_ISOs"):
         errors.append(
             "set one of country_mapping_path and country_ISOs "
             "(the older name of the same csv)"
         )
     if geography == "country" and not (
-        menu.get("country_mapping_path") or menu.get("country_ISOs")
+        settings.get("country_mapping_path") or settings.get("country_ISOs")
     ):
         errors.append(
             "geography 'country' needs country_mapping_path, the csv "
@@ -755,11 +925,7 @@ def _validate_geography(config: dict, errors: list[str]) -> None:
         )
     if geography == "globe":
         return
-    fitted = [
-        sector
-        for sector in _swept_sectors(config)
-        if "damage_function_path" not in config.get("sectors", {}).get(sector, {})
-    ]
+    fitted = [sector for sector in _swept_sectors(config) if fits(config, name, sector)]
     if fitted:
         errors.append(
             f"geography {geography!r} needs precomputed coefficients "
@@ -921,6 +1087,12 @@ def _validate_combine(config: dict, errors: list[str], *, mode: str) -> None:
             errors.append(
                 f"combine.{role} {name!r} is not defined in the sectors block"
             )
+    if list(_runs(config)) != [DEFAULT_RUN]:
+        errors.append(
+            "combine reads {results}/{sector}, the layout of a menu block; "
+            "named runs write under {results}/{run}, so combine needs a "
+            "config with a menu block"
+        )
     target = combine.get("target")
     if target in known and "damage_function_path" not in known[target]:
         errors.append(
@@ -941,22 +1113,52 @@ def _validate_scc(config: dict, errors: list[str]) -> None:
     collapse = scc.get("collapse", "none")
     if collapse not in SCC_COLLAPSES:
         errors.append(f"scc.collapse {collapse!r} is not one of {list(SCC_COLLAPSES)}")
+
+    runs = _runs(config)
+    damages_run = scc.get("marginal_damages_from", DEFAULT_RUN)
+    factors_run = scc.get("discount_factors_from", DEFAULT_RUN)
+    # The two runs may be one run (always, for a menu block).
+    needs: dict[str, set[str]] = {damages_run: set(), factors_run: set()}
+    needs[damages_run].add("uncollapsed_marginal_damages")
+    needs[factors_run].add("uncollapsed_discount_factors")
     if collapse == "certainty_equivalent":
-        save_files = _menu(config).get("save_files", list(DEFAULT_SAVE_FILES))
-        if "global_consumption_no_pulse" not in save_files:
+        # The adjustment factor is built from consumption per capita at
+        # the pulse year (dscim-facts-epa scghg_utils.py:352-357).
+        needs[factors_run].add("global_consumption_no_pulse")
+    for key, name in (
+        ("marginal_damages_from", damages_run),
+        ("discount_factors_from", factors_run),
+    ):
+        if name not in runs:
             errors.append(
-                "scc.collapse certainty_equivalent needs "
-                "'global_consumption_no_pulse' in menu.save_files: the "
-                "adjustment factor is built from consumption per capita at "
-                "the pulse year (dscim-facts-epa scghg_utils.py:352-357)"
+                f"scc.{key} must name a run; runs: {sorted(runs)}"
+                if key in scc
+                else f"scc.{key} is required: the runs are {sorted(runs)}"
             )
-    needed = {"uncollapsed_marginal_damages", "uncollapsed_discount_factors"}
-    save_files = set(_menu(config).get("save_files", list(DEFAULT_SAVE_FILES)))
-    missing = needed - save_files
-    if missing:
+    for name, products in needs.items():
+        if name not in runs:
+            continue
+        settings = run_settings(config, name)
+        save_files = set(settings.get("save_files", list(DEFAULT_SAVE_FILES)))
+        missing = products - save_files
+        where = f"run {name!r}" if name else "the run"
+        if missing:
+            errors.append(
+                f"scc composition reads {sorted(products)} from {where}; add "
+                f"{sorted(missing)} to its save_files"
+            )
+        uncollapsed = products - {"global_consumption_no_pulse"}
+        if uncollapsed and settings.get("fit_type", "ols") == "quantreg":
+            errors.append(
+                f"scc composition reads {sorted(uncollapsed)} from {where}, "
+                f"which quantreg never computes (main_recipe.py order_plate)"
+            )
+
+    selection = scc.get("discount_factors_sel", {})
+    if not isinstance(selection, dict):
         errors.append(
-            f"scc composition reads {sorted(needed)}; add {sorted(missing)} "
-            f"to menu.save_files"
+            "scc.discount_factors_sel must map dimension names to a value or "
+            "a list of values, applied with xarray sel"
         )
     deflator = scc.get("deflator", 1.0)
     if not isinstance(deflator, int | float) or deflator <= 0:
@@ -969,20 +1171,21 @@ def _validate_scc(config: dict, errors: list[str]) -> None:
 def resolved_config(config: dict) -> dict:
     """Return a copy of the config with dscim's defaults filled in.
 
-    Fills the menu keys and the climate keys gases, base_period, and
-    emission_scenarios where the config omits them, and ``order``.
+    Fills every run's menu keys and the climate keys gases, base_period,
+    and emission_scenarios where the config omits them, and ``order``.
     Options marked ``config_required`` are never filled.
     """
     result = _deep_copy(config)
-    menu = result.setdefault("menu", {})
-    for key in MENU_KEYS:
-        entry = CATALOGUE.get(key)
-        if entry is None or entry.config_required or entry.default is REQUIRED:
-            continue
-        default = entry.default
-        if isinstance(default, tuple):
-            default = list(default)
-        menu.setdefault(key, default)
+    for name in list(_runs(result)):
+        settings = result["runs"][name] = result["runs"][name] or {}
+        for key in MENU_KEYS:
+            entry = CATALOGUE.get(key)
+            if entry is None or entry.config_required or entry.default is REQUIRED:
+                continue
+            default = entry.default
+            if isinstance(default, tuple):
+                default = list(default)
+            settings.setdefault(key, default)
     climate = result.setdefault("climate", {})
     for key in ("gases", "base_period", "emission_scenarios"):
         entry = CATALOGUE.get(key)
@@ -998,6 +1201,7 @@ def resolved_config(config: dict) -> dict:
 def expand_sweep(config: dict) -> list[Run]:
     """Expand the ``sweep:`` block into concrete runs.
 
+    Each run in ``runs`` gets the whole sweep, in declared run order.
     The axes mirror ``run_ssps``'s product (utils/menu_runs.py:44-46):
     sector, pulse year, menu pair, eta and rho pair, mask, fair_dims.
     ``menu_pairs`` and ``eta_rho`` hold pairs, not independent axes.
@@ -1012,7 +1216,8 @@ def expand_sweep(config: dict) -> list[Run]:
         fair_dims_axis = [tuple(d) for d in sweep.get("fair_dims", [["simulation"]])]
 
     runs = []
-    for sector, pulse_year, pair, eta_rho, mask, fair_dims in itertools.product(
+    for name, sector, pulse_year, pair, eta_rho, mask, fair_dims in itertools.product(
+        list(config["runs"]),
         sweep["sectors"],
         sweep["pulse_years"],
         sweep["menu_pairs"],
@@ -1030,28 +1235,37 @@ def expand_sweep(config: dict) -> list[Run]:
                 rho=eta_rho[1],
                 mask=mask,
                 fair_dims=fair_dims,
+                name=name,
             )
         )
     return runs
 
 
-def save_path_for(config: dict, run: Run) -> str:
-    """Build a run's save path.
+def _leaf(config: dict, run: Run) -> str:
+    """The part of a save path below the root and the run name.
 
-    ``{results}/{sector}/{pulse_year}/{mask}`` with ``unmasked`` for no
-    mask, a ``fair_collapsed_*`` segment for non-default fair_dims
-    (utils/menu_runs.py:48-70), and ``individual_region`` when set, so
-    single-region runs never share files.
+    ``{sector}/{pulse_year}/{mask}`` with ``unmasked`` for no mask, a
+    ``fair_collapsed_*`` segment for non-default fair_dims
+    (utils/menu_runs.py:48-70), and the run's ``individual_region`` when
+    set, so single-region runs never share files.
     """
-    root = config["paths"]["results"]
-    path = os.path.join(root, run.sector, str(run.pulse_year), run.mask or "unmasked")
+    path = os.path.join(run.sector, str(run.pulse_year), run.mask or "unmasked")
     if list(run.fair_dims) != ["simulation"]:
         extra = "_".join(d for d in run.fair_dims if d != "simulation")
         path = os.path.join(path, f"fair_collapsed_{extra}")
-    region = _menu(config).get("individual_region")
+    region = run_settings(config, run.name).get("individual_region")
     if region is not None:
         path = os.path.join(path, str(region))
     return path
+
+
+def save_path_for(config: dict, run: Run) -> str:
+    """Build a run's save path: ``{results}/{run name}/{leaf}``.
+
+    The unnamed run (a ``menu:`` block) has an empty name and so no
+    segment: ``{results}/{sector}/{pulse_year}/{mask}``. See ``_leaf``.
+    """
+    return os.path.join(config["paths"]["results"], run.name, _leaf(config, run))
 
 
 def _coefficient_file(directory: str, run: Run) -> str:
@@ -1106,8 +1320,9 @@ def run_inputs(config: dict, run: Run) -> list[Input]:
     """
     climate = config["climate"]
     uses_gmsl = _sector_uses_gmsl(config, run.sector)
-    block = config["sectors"][run.sector]
-    fits = "damage_function_path" not in block
+    block = sector_block(config, run.name, run.sector)
+    fitted = fits(config, run.name, run.sector)
+    settings = run_settings(config, run.name)
 
     entries: list[Input] = [
         Input(climate.get("gmst_fair_path") or "", "climate (FaIR GMST)"),
@@ -1125,19 +1340,18 @@ def run_inputs(config: dict, run: Run) -> list[Input]:
         entries.append(
             Input(climate.get("gmsl_fair_path") or "", "climate (FaIR GMSL)")
         )
-    if config["mode"] == "ssp" and fits:
+    if config["mode"] == "ssp" and fitted:
         entries.append(Input(climate.get("gmst_path") or "", "climate (GMST fitting)"))
         if uses_gmsl:
             entries.append(
                 Input(climate.get("gmsl_path") or "", "climate (GMSL fitting)")
             )
 
-    menu = _menu(config)
-    mapping = menu.get("country_mapping_path") or menu.get("country_ISOs")
+    mapping = settings.get("country_mapping_path") or settings.get("country_ISOs")
     if mapping:
         entries.append(Input(mapping, "country mapping"))
 
-    if not fits:
+    if not fitted:
         producer = EXTERNAL
         combine = config.get("combine")
         if (
@@ -1190,15 +1404,15 @@ def output_path(config: dict, run: Run, product: str) -> str:
     under any other geography (main_recipe.py damage_function_points);
     every other product is nc4.
     """
-    menu = _menu(config)
+    settings = run_settings(config, run.name)
     tabular = (
         product == "damage_function_points"
-        and (menu.get("geography") or "globe") == "globe"
+        and (settings.get("geography") or "globe") == "globe"
     )
     extension = "csv" if tabular else "nc4"
     name = (
         f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}_{product}"
-        f"{menu.get('filename_suffix', '')}.{extension}"
+        f"{settings.get('filename_suffix', '')}.{extension}"
     )
     return os.path.join(save_path_for(config, run), name)
 
@@ -1206,7 +1420,7 @@ def output_path(config: dict, run: Run, product: str) -> str:
 def produced_products(config: dict, run: Run) -> list[str]:
     """Return the products this run writes, in ``save_files`` order.
 
-    A product is written when it is in ``menu.save_files`` and
+    A product is written when it is in the run's ``save_files`` and
     ``order_plate`` computes it (main_recipe.py order_plate). What is
     computed depends on the config:
 
@@ -1221,8 +1435,8 @@ def produced_products(config: dict, run: Run) -> list[str]:
     - under ols, discount_factors only with aggregations and a
       non-constant discounting type.
     """
-    menu = _menu(config)
-    block = config["sectors"][run.sector]
+    settings = run_settings(config, run.name)
+    block = sector_block(config, run.name, run.sector)
     computed = {"damage_function_coefficients"}
     if "damage_function_path" not in block:
         computed |= {"damage_function_points", "damage_function_fit"}
@@ -1235,7 +1449,7 @@ def produced_products(config: dict, run: Run) -> list[str]:
             computed.add("damage_function_fit")
 
     if config.get("order", "scc") == "scc":
-        aggregations = menu.get("fair_aggregation", list(FAIR_AGGREGATIONS))
+        aggregations = settings.get("fair_aggregation", list(FAIR_AGGREGATIONS))
         computed |= {
             "global_consumption",
             "global_consumption_no_pulse",
@@ -1246,7 +1460,7 @@ def produced_products(config: dict, run: Run) -> list[str]:
             computed |= {"scc", "marginal_damages"}
             if "ce" in aggregations:
                 computed |= {"ce_fair_pulse", "ce_fair_no_pulse"}
-        if menu.get("fit_type", "ols") == "quantreg":
+        if settings.get("fit_type", "ols") == "quantreg":
             computed.add("full_uncertainty_iqr")
             if aggregations:
                 computed.add("stat_uncertainty_iqr")
@@ -1255,7 +1469,7 @@ def produced_products(config: dict, run: Run) -> list[str]:
             if aggregations and run.discounting not in CONSTANT_DISCOUNTING:
                 computed.add("discount_factors")
 
-    save_files = menu.get("save_files", list(DEFAULT_SAVE_FILES))
+    save_files = settings.get("save_files", list(DEFAULT_SAVE_FILES))
     return [product for product in save_files if product in computed]
 
 
@@ -1264,6 +1478,37 @@ def run_outputs(config: dict, run: Run) -> list[str]:
     return [
         output_path(config, run, product) for product in produced_products(config, run)
     ]
+
+
+def scc_pairs(config: dict, runs: list[Run] | None = None) -> list[tuple[Run, Run]]:
+    """Pair each marginal-damages run with its discount-factors run.
+
+    One pair per sweep element of ``scc.marginal_damages_from``; the
+    factors come from the same element of ``scc.discount_factors_from``.
+    ``runs``, when given, limits the damages side to those runs.
+    """
+    scc = config["scc"]
+    damages_run = scc.get("marginal_damages_from", DEFAULT_RUN)
+    factors_run = scc.get("discount_factors_from", DEFAULT_RUN)
+    candidates = expand_sweep(config) if runs is None else runs
+    return [
+        (run, replace(run, name=factors_run))
+        for run in candidates
+        if run.name == damages_run
+    ]
+
+
+def scc_output_path(config: dict, damages: Run) -> str:
+    """The file the scc command writes for one damages run.
+
+    ``{scc.output}/{leaf}/{recipe}_{discounting}_eta{eta}_rho{rho}_scghg.nc4``,
+    with the leaf of the damages run (see ``_leaf``), so a
+    single-region composition lands under its region.
+    """
+    stem = f"{damages.recipe}_{damages.discounting}_eta{damages.eta}_rho{damages.rho}"
+    return os.path.join(
+        config["scc"]["output"], _leaf(config, damages), f"{stem}_scghg.nc4"
+    )
 
 
 def plan_steps(config: dict) -> list[PlanStep]:
@@ -1276,7 +1521,7 @@ def plan_steps(config: dict) -> list[PlanStep]:
     sectors = config.get("sectors", {})
     aggregates = config.get("aggregates", {}) or {}
     runs = expand_sweep(config)
-    fit_runs = [r for r in runs if "damage_function_path" not in sectors[r.sector]]
+    fit_runs = [r for r in runs if fits(config, r.name, r.sector)]
     coefficient_runs = [r for r in runs if r not in fit_runs]
 
     if aggregates:
@@ -1345,9 +1590,11 @@ def plan_steps(config: dict) -> list[PlanStep]:
             for path in run_outputs(config, run):
                 outputs.setdefault(path, None)
         names = sorted({r.sector for r in step_runs})
+        run_names = sorted({r.name for r in step_runs if r.name})
+        named = f" (runs {', '.join(run_names)})" if run_names else ""
         return PlanStep(
             name="run",
-            title=f"run: {label} {', '.join(names)}",
+            title=f"run: {label} {', '.join(names)}{named}",
             inputs=tuple(inputs.values()),
             outputs=tuple(outputs),
         )
@@ -1395,21 +1642,31 @@ def plan_steps(config: dict) -> list[PlanStep]:
     if coefficient_runs:
         steps.append(run_step(coefficient_runs, "integrate precomputed"))
 
-    scc = config.get("scc")
-    if scc:
+    if config.get("scc"):
         inputs = []
-        for run in runs:
-            for path in run_outputs(config, run):
-                if "uncollapsed_marginal_damages" in path or (
-                    "uncollapsed_discount_factors" in path
-                ):
-                    inputs.append(Input(path, "uncollapsed run output", "run"))
+        outputs = []
+        for damages, factors in scc_pairs(config, runs):
+            inputs.append(
+                Input(
+                    output_path(config, damages, "uncollapsed_marginal_damages"),
+                    "uncollapsed marginal damages",
+                    "run",
+                )
+            )
+            inputs.append(
+                Input(
+                    output_path(config, factors, "uncollapsed_discount_factors"),
+                    "uncollapsed discount factors",
+                    "run",
+                )
+            )
+            outputs.append(scc_output_path(config, damages))
         steps.append(
             PlanStep(
                 name="scc",
                 title="scc: compose, deflate, and collapse SCCs",
-                inputs=tuple(inputs),
-                outputs=(scc.get("output", ""),),
+                inputs=tuple(dict.fromkeys(inputs)),
+                outputs=tuple(outputs),
             )
         )
     return steps
@@ -1432,6 +1689,7 @@ def summary_data(config: dict, runs: list[Run]) -> dict:
     """
     sweep = config["sweep"]
     axes = [
+        f"{len(config['runs'])} run settings",
         f"{len(sweep['sectors'])} sectors",
         f"{len(sweep['pulse_years'])} pulse_years",
         f"{len(sweep['menu_pairs'])} menu pairs",
@@ -1507,7 +1765,8 @@ def render_plan(
             continue
         fair = ",".join(run.fair_dims)
         lines.append(
-            f"[{index}] sector={run.sector} pulse_year={run.pulse_year} "
+            f"[{index}] run={run.label} sector={run.sector} "
+            f"pulse_year={run.pulse_year} "
             f"recipe={run.recipe} discounting={run.discounting} "
             f"eta={run.eta} rho={run.rho} mask={run.mask or 'unmasked'} "
             f"fair_dims={fair}"
@@ -1526,12 +1785,18 @@ def render_plan(
     return "\n".join(lines)
 
 
-SCC_KEYS = ("deflator", "collapse", "output", "damages_from", "discounting_from")
+SCC_KEYS = (
+    "deflator",
+    "collapse",
+    "output",
+    "marginal_damages_from",
+    "discount_factors_from",
+    "discount_factors_sel",
+)
 
 # Where each catalogued option lives in a config. Sweep-axis options are
 # handled separately because their values are lists of combinations.
 OPTION_LOCATIONS = {
-    **{key: ("menu", key) for key in MENU_KEYS},
     **{key: ("climate", key) for key in CLIMATE_KEYS},
     "path_econ": ("econ", "path"),
     "order": (None, "order"),
@@ -1592,6 +1857,38 @@ def _sweep_value(config: dict, name: str) -> object:
     return unique[0] if len(unique) == 1 else unique
 
 
+def _run_setting_row(
+    config: dict | None, key: str, sources: dict[str, str]
+) -> tuple[str, object, str]:
+    """Resolve one run setting across runs.
+
+    One value when every run resolves it alike; otherwise a mapping of
+    run name to value, with the origins listed.
+    """
+    entry = CATALOGUE[key]
+    default = list(entry.default) if isinstance(entry.default, tuple) else entry.default
+    required = entry.config_required or entry.default is REQUIRED
+    fallback = (
+        (entry.default, "required: you must set this")
+        if required
+        else (default, "default")
+    )
+    per_run: dict[str, tuple[object, str]] = {}
+    for name in _runs(config or {}):
+        settings = run_settings(config or {}, name)
+        if key in settings:
+            origin = sources.get(f"runs.{name}.{key}", "config")
+            per_run[name] = (settings[key], origin)
+        else:
+            per_run[name] = fallback
+    resolved = list(per_run.values()) or [fallback]
+    if all(item == resolved[0] for item in resolved):
+        return (key, *resolved[0])
+    origins = list(dict.fromkeys(origin for _, origin in resolved))
+    value = {name or "default": item[0] for name, item in per_run.items()}
+    return (key, value, ", ".join(origins))
+
+
 def effective_settings(
     config: dict | None, *, sources: dict[str, str] | None = None
 ) -> list[tuple[str, object, str]]:
@@ -1599,7 +1896,8 @@ def effective_settings(
 
     Origins: config, flag, override, default, required, or the option's
     status for dead and removed entries. ``config`` may be None for
-    dscim's defaults alone.
+    dscim's defaults alone. A run setting that differs between runs
+    resolves to a mapping of run name to value.
     """
     sources = sources or {}
     rows: list[tuple[str, object, str]] = []
@@ -1620,6 +1918,9 @@ def effective_settings(
                 rows.append((name, value, "config"))
             else:
                 rows.append((name, entry.default, "required: you must set this"))
+            continue
+        if name in MENU_KEYS:
+            rows.append(_run_setting_row(config, name, sources))
             continue
         if name in SWEEP_OPTIONS:
             axis = SWEEP_OPTIONS[name]

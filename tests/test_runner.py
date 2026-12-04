@@ -17,7 +17,7 @@ import numpy as np
 import yaml
 
 from dscim_cil import runner
-from dscim_cil.config import expand_sweep, run_outputs, validate_config
+from dscim_cil.config import DEFAULT_RUN, expand_sweep, run_outputs, validate_config
 
 dask.config.set(scheduler="single-threaded")
 
@@ -104,7 +104,7 @@ def test_additional_discountings_match_direct_call(ssp_setup, discounting):
 
 def test_all_fair_aggregations_match_direct_call(ssp_setup):
     config = _single_run_config(ssp_setup, "adding_up", "euler_ramsey")
-    config["menu"]["fair_aggregation"] = [
+    config["runs"][DEFAULT_RUN]["fair_aggregation"] = [
         "ce",
         "mean",
         "gwr_mean",
@@ -130,7 +130,7 @@ def test_ecs_mask_crashes_in_dscim(ssp_setup, tmp_path):
 
 def test_fair_dims_collapse_matches_direct_call(ssp_setup):
     config = _single_run_config(ssp_setup, "adding_up", "euler_ramsey")
-    config["menu"]["fair_aggregation"] = ["ce", "mean", "median"]
+    config["runs"][DEFAULT_RUN]["fair_aggregation"] = ["ce", "mean", "median"]
     config["sweep"]["fair_dims"] = [["simulation", "rcp"]]
     assert validate_config(config) == []
     _assert_scc_equivalence(config)
@@ -190,10 +190,14 @@ def test_metadata_records_dscim_commit_and_resolved_config(tmp_path):
     assert record["invocation"] == "dscim-cil run conf.yml"
     assert record["run"]["recipe"] == "risk_aversion"
     # resolved config makes non-scientific defaults explicit ...
-    assert record["resolved_config"]["menu"]["ext_method"] == "global_c_ratio"
-    assert record["resolved_config"]["menu"]["discrete_discounting"] is False
+    assert (
+        record["resolved_config"]["runs"][DEFAULT_RUN]["ext_method"] == "global_c_ratio"
+    )
+    assert (
+        record["resolved_config"]["runs"][DEFAULT_RUN]["discrete_discounting"] is False
+    )
     # ... but never fills scientific selections
-    assert "eta" not in record["resolved_config"]["menu"]
+    assert "eta" not in record["resolved_config"]["runs"][DEFAULT_RUN]
     assert record["started"] <= record["finished"]
     assert record["outputs"]
     assert record["dependencies"]["xarray"] != "not installed"
@@ -289,7 +293,7 @@ def _regional_config(tmp_path, region: str) -> dict:
             rho=0.0001,
         ),
     }
-    config["menu"].update(
+    config["runs"][DEFAULT_RUN].update(
         {
             "geography": "ir",
             "individual_region": region,
@@ -449,7 +453,7 @@ def test_combine_merges_coefficient_files(tmp_path):
 def rff_with_outputs(tmp_path_factory):
     root = tmp_path_factory.mktemp("rff_scc")
     config = fixture_factory.rff_fixture_config(root)
-    config["menu"]["save_files"] = [
+    config["runs"][DEFAULT_RUN]["save_files"] = [
         "uncollapsed_sccs",
         "uncollapsed_marginal_damages",
         "uncollapsed_discount_factors",
@@ -476,7 +480,7 @@ def test_scc_compose_mean(rff_with_outputs):
     _assert_not_degenerate(written["scghg"], varying=())
 
 
-def test_scc_compose_certainty_equivalent_and_cross_root(rff_with_outputs):
+def test_scc_compose_certainty_equivalent(rff_with_outputs):
     from dscim_cil import scc as composer
 
     config = yaml.safe_load(yaml.safe_dump(rff_with_outputs))
@@ -484,8 +488,6 @@ def test_scc_compose_certainty_equivalent_and_cross_root(rff_with_outputs):
         "deflator": 1.012094,
         "collapse": "certainty_equivalent",
         "output": config["paths"]["results"] + "_scghg_ce",
-        "damages_from": config["paths"]["results"],
-        "discounting_from": config["paths"]["results"],
     }
     assert validate_config(config) == []
     lines = composer.compose(config)
@@ -545,3 +547,81 @@ def test_missing_coefficients_name_both_conventions(tmp_path):
         stale.unlink()
     with pytest.raises(runner.PreflightError, match=r"_dfc\.nc4"):
         runner.preflight(config, expand_sweep(config))
+
+
+def test_scc_composes_regional_damages_with_selected_globe_factors(tmp_path):
+    """The regional-scc shape, two runs over one sweep.
+
+    Expected value is 3_ir_sccs.py's own expression (regional-scc
+    5a390c2, lines 130, 194, 201), applied to the files the two runs
+    wrote.
+    """
+    from dscim_cil import scc as composer
+
+    config = fixture_factory.ssp_fixture_config(tmp_path, etas=(2.0,))
+    globe_root = tmp_path / "globe_coefficients"
+    fixture_factory.write_ssp_coefficients(
+        globe_root,
+        sector="labor",
+        recipe="adding_up",
+        discounting="euler_ramsey",
+        eta=2.0,
+        rho=0.0001,
+        variables={"anomaly": 1e-3, "np.power(anomaly, 2)": 1e-4},
+    )
+    regional = fixture_factory.write_regional_coefficients(
+        tmp_path, recipe="adding_up", discounting="euler_ramsey", eta=2.0, rho=0.0001
+    )
+    config["sectors"]["labor"] = {
+        "formula": "damages ~ -1 + anomaly + np.power(anomaly, 2)",
+        "damage_function_path": str(
+            globe_root / "labor" / str(fixture_factory.PULSE_YEAR) / "unmasked"
+        ),
+    }
+    settings = config["runs"].pop(DEFAULT_RUN)
+    settings["fair_aggregation"] = []
+    config["runs"] = {
+        "damages": {
+            **settings,
+            "geography": "ir",
+            "individual_region": "r2",
+            "save_files": ["uncollapsed_marginal_damages"],
+            "sectors": {"labor": {"damage_function_path": regional}},
+        },
+        "discounting": {**settings, "save_files": ["uncollapsed_discount_factors"]},
+    }
+    config["scc"] = {
+        "output": str(tmp_path / "scc"),
+        "marginal_damages_from": "damages",
+        "discount_factors_from": "discounting",
+        "discount_factors_sel": {"ssp": ["SSP2"], "model": "m1"},
+    }
+    assert validate_config(config) == []
+
+    runs = expand_sweep(config)
+    for name in ("discounting", "damages"):
+        lines = runner.execute(
+            config, [r for r in runs if r.name == name], invocation="t"
+        )
+        assert lines[0].startswith("completed")
+    (damages_run,) = [r for r in runs if r.name == "damages"]
+    (factors_run,) = [r for r in runs if r.name == "discounting"]
+    damages_file = run_outputs(config, damages_run)[0]
+    factors_file = run_outputs(config, factors_run)[0]
+    assert f"{os.sep}damages{os.sep}labor{os.sep}" in damages_file
+    assert damages_file.split(os.sep)[-2] == "r2"
+    assert f"{os.sep}discounting{os.sep}labor{os.sep}" in factors_file
+
+    (line,) = composer.compose(config)
+    written = xr.open_dataset(line.split("completed: ")[1])["scghg"]
+
+    mds = xr.open_dataset(damages_file).expand_dims("region")
+    dfs = xr.open_dataset(factors_file).sel(ssp=["SSP2"], model="m1")
+    expected = (mds.marginal_damages * dfs.discount_factor).sum(dim="year")
+    assert written.dims == expected.dims
+    assert list(written["region"].values) == ["r2"]
+    assert list(written["ssp"].values) == ["SSP2"]
+    # The scalar model selection broadcasts m1's factors over both models.
+    assert list(written["model"].values) == ["m1", "m2"]
+    xr.testing.assert_allclose(written, expected.rename("scghg"))
+    _assert_not_degenerate(written, varying=())

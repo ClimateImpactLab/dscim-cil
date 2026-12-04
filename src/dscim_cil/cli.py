@@ -21,6 +21,7 @@ from dscim_cil.config import (
     effective_settings,
     expand_sweep,
     load_config,
+    normalize_config,
     plan_steps,
     render_plan,
     render_summary,
@@ -137,7 +138,7 @@ def _load(
         sources[key] = "override"
     if overrides:
         config = apply_overrides(config, overrides=list(overrides))
-    return config, sources
+    return normalize_config(config, sources=sources), sources
 
 
 def _fail(error: ConfigError) -> None:
@@ -193,6 +194,13 @@ def validate(
     help="Comma-separated 1-based run numbers for per-run detail.",
 )
 @click.option("--resume", is_flag=True, help="Skip runs whose outputs all exist.")
+@click.option(
+    "--run",
+    "run_names",
+    multiple=True,
+    metavar="NAME",
+    help="Execute only these named runs from the runs block.",
+)
 @_with_selectors
 def run(
     config_path: str,
@@ -202,6 +210,7 @@ def run(
     verbose: bool,
     run_indices: str | None,
     resume: bool,
+    run_names: tuple[str, ...],
     sectors: tuple[str, ...],
     pulse_years: tuple[int, ...],
     recipes: tuple[str, ...],
@@ -210,11 +219,13 @@ def run(
     eta: float | None,
     rho: float | None,
 ) -> None:
-    """Expand the sweep and execute menu runs.
+    """Expand the sweep over every run and execute them.
 
     Selector flags narrow the config's sweep. In a config without a
     sweep block they supply the sweep axes; the config file is still
-    required for the data paths, sectors and menu options.
+    required for the data paths, sectors and run settings. ``--run``
+    keeps only the named runs (the config is still validated whole, so
+    an scc block naming other runs stays valid).
     """
     try:
         config, sources = _load(
@@ -234,7 +245,18 @@ def run(
         return
     for message in warnings:
         click.echo(f"warning: {message}")
-    runs = expand_sweep(config)
+    unknown = [name for name in run_names if name not in config["runs"]]
+    if unknown:
+        named = sorted(name for name in config["runs"] if name)
+        click.echo(
+            f"error: --run {unknown} names no run in the runs block "
+            f"(named runs: {named})",
+            err=True,
+        )
+        sys.exit(1)
+    runs = [
+        run for run in expand_sweep(config) if not run_names or run.name in run_names
+    ]
     if _use_rich():
         _rich_settings(config, sources=sources, verbose=verbose)
     else:
@@ -510,8 +532,10 @@ def combine(config_path: str, overrides: tuple[str, ...]) -> None:
 def scc(config_path: str, overrides: tuple[str, ...]) -> None:
     """Compose SCCs from the uncollapsed run outputs per the scc block.
 
-    Reads the uncollapsed marginal damages and discount factors that
-    ``run`` wrote, so both must be in ``menu.save_files``.
+    Reads the uncollapsed marginal damages of the run named by
+    ``scc.marginal_damages_from`` and the uncollapsed discount factors
+    of ``scc.discount_factors_from``, so each must be in that run's
+    ``save_files``.
     """
     config = _validated(config_path, overrides)
     if "scc" not in config:

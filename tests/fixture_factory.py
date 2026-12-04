@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from dscim_cil.config import normalize_config
+
 REGIONS = ["r1", "r2"]
 SSPS = ["SSP2", "SSP3"]
 MODELS = ["m1", "m2"]
@@ -350,42 +352,44 @@ def ssp_fixture_config(
     fair = write_fair(path, pulse_years=pulse_years)
     conversion = write_conversion(path)
     results = path / "results"
-    return {
-        "mode": "ssp",
-        "climate": {
-            "gases": GASES,
-            "gmst_path": gmst,
-            "gmsl_path": "",
-            "gmst_fair_path": fair,
-            "damages_pulse_conversion_path": conversion,
-            "emission_scenarios": RCPS,
-        },
-        "econ": {"path": econ},
-        "paths": {
-            "reduced_damages_library": library,
-            "results": str(results),
-        },
-        "sectors": {
-            "labor": {
-                "sector_path": str(path / "labor_damages.zarr"),
-                "histclim": "histclim",
-                "delta": "delta",
-                "formula": "damages ~ -1 + anomaly + np.power(anomaly, 2)",
-            }
-        },
-        "menu": {
-            "fair_aggregation": ["ce", "mean"],
-            "weitzman_parameter": [0.1],
-            "subset_dict": {"ssp": SSPS},
-            "save_files": ["scc", "uncollapsed_sccs"],
-        },
-        "sweep": {
-            "sectors": ["labor"],
-            "pulse_years": [PULSE_YEAR],
-            "menu_pairs": [{"recipe": "adding_up", "discounting": "euler_ramsey"}],
-            "eta_rho": [[etas[0], 0.0001]],
-        },
-    }
+    return normalize_config(
+        {
+            "mode": "ssp",
+            "climate": {
+                "gases": GASES,
+                "gmst_path": gmst,
+                "gmsl_path": "",
+                "gmst_fair_path": fair,
+                "damages_pulse_conversion_path": conversion,
+                "emission_scenarios": RCPS,
+            },
+            "econ": {"path": econ},
+            "paths": {
+                "reduced_damages_library": library,
+                "results": str(results),
+            },
+            "sectors": {
+                "labor": {
+                    "sector_path": str(path / "labor_damages.zarr"),
+                    "histclim": "histclim",
+                    "delta": "delta",
+                    "formula": "damages ~ -1 + anomaly + np.power(anomaly, 2)",
+                }
+            },
+            "menu": {
+                "fair_aggregation": ["ce", "mean"],
+                "weitzman_parameter": [0.1],
+                "subset_dict": {"ssp": SSPS},
+                "save_files": ["scc", "uncollapsed_sccs"],
+            },
+            "sweep": {
+                "sectors": ["labor"],
+                "pulse_years": [PULSE_YEAR],
+                "menu_pairs": [{"recipe": "adding_up", "discounting": "euler_ramsey"}],
+                "eta_rho": [[etas[0], 0.0001]],
+            },
+        }
+    )
 
 
 def rff_fixture_config(
@@ -403,41 +407,43 @@ def rff_fixture_config(
     coefficients = write_rff_coefficients(
         path, recipe=recipe, discounting=discounting, eta=eta, rho=rho
     )
-    return {
-        "mode": "rff",
-        "climate": {
-            "gases": GASES,
-            "gmst_path": "",
-            "gmsl_path": "",
-            "gmst_fair_path": fair,
-            "damages_pulse_conversion_path": conversion,
-            "emission_scenarios": None,
-        },
-        "econ": {"path": econ},
-        "paths": {"results": str(path / "rff_results")},
-        "sectors": {
-            "CAMEL_test": {
-                "formula": "damages ~ -1 + anomaly + np.power(anomaly, 2)",
-                "damage_function_path": coefficients,
-            }
-        },
-        "menu": {
-            "fair_aggregation": [],
-            "weitzman_parameter": [0.1],
-            "subset_dict": {},
-            "save_files": [
-                "uncollapsed_sccs",
-                "uncollapsed_marginal_damages",
-                "uncollapsed_discount_factors",
-            ],
-        },
-        "sweep": {
-            "sectors": ["CAMEL_test"],
-            "pulse_years": [PULSE_YEAR],
-            "menu_pairs": [{"recipe": recipe, "discounting": discounting}],
-            "eta_rho": [[eta, rho]],
-        },
-    }
+    return normalize_config(
+        {
+            "mode": "rff",
+            "climate": {
+                "gases": GASES,
+                "gmst_path": "",
+                "gmsl_path": "",
+                "gmst_fair_path": fair,
+                "damages_pulse_conversion_path": conversion,
+                "emission_scenarios": None,
+            },
+            "econ": {"path": econ},
+            "paths": {"results": str(path / "rff_results")},
+            "sectors": {
+                "CAMEL_test": {
+                    "formula": "damages ~ -1 + anomaly + np.power(anomaly, 2)",
+                    "damage_function_path": coefficients,
+                }
+            },
+            "menu": {
+                "fair_aggregation": [],
+                "weitzman_parameter": [0.1],
+                "subset_dict": {},
+                "save_files": [
+                    "uncollapsed_sccs",
+                    "uncollapsed_marginal_damages",
+                    "uncollapsed_discount_factors",
+                ],
+            },
+            "sweep": {
+                "sectors": ["CAMEL_test"],
+                "pulse_years": [PULSE_YEAR],
+                "menu_pairs": [{"recipe": recipe, "discounting": discounting}],
+                "eta_rho": [[eta, rho]],
+            },
+        }
+    )
 
 
 def write_ssp_coefficients(

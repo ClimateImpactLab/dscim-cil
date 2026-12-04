@@ -33,11 +33,12 @@ provenance.
 | `paths` | `results` (save root) and, in ssp mode, `reduced_damages_library`. |
 | `aggregates` | Aggregate sectors and their members, consumed by `sum-sectors`. |
 | `sectors` | One entry per sector; keys are the sector names. A fit sector carries `sector_path`, `histclim`, `delta`, `formula`; a coefficient-only sector carries `formula` and `damage_function_path`, and `run` loads its coefficients instead of fitting. |
-| `menu` | dscim `MainRecipe` options; anything omitted uses dscim main's default. |
+| `menu` | dscim `MainRecipe` options; anything omitted uses dscim main's default. Shorthand for a single unnamed run (next to last section). |
+| `runs` | Named runs, each with its own `MainRecipe` options, in place of `menu` (next to last section). |
 | `sweep` | The run axes, expanded by `run` (next section). |
 | `reduce` | Reductions and recipes for the `reduce` command. |
 | `combine` | Target and source sectors for the `combine` command. |
-| `scc` | Deflator, collapse, output root, and optional cross-run roots for the `scc` command. |
+| `scc` | Deflator, collapse, output root, and, with named runs, which run gives the marginal damages and which the discount factors, for the `scc` command. |
 
 dscim's `reduce_damages` and `sum_AMEL` read the config file
 themselves, so the `sectors` and `paths` keys use their names
@@ -218,12 +219,88 @@ sweep:
   # masks: / fair_dims: axes are a validation error in rff mode.
 
 # Consumed by `dscim-cil scc`: compose SCCs from the uncollapsed
-# outputs, deflate, and collapse across runid. damages_from and
-# discounting_from may point at a different results root, e.g.
-# territorial-US damages against global discounting.
+# outputs, deflate, and collapse across runid. With named runs,
+# marginal_damages_from and discount_factors_from name the two runs.
 scc:
   deflator: 1.012094        # explicit factor; e.g. 113.648/112.29 is the
                             # 2019 to 2020 USD conversion dscim-facts-epa uses
   collapse: certainty_equivalent
   output: /results/scghgs
+```
+
+## Named runs
+
+A `menu` block is one set of dscim options applied to the whole sweep.
+`runs` holds several, by name, each applied to the whole sweep:
+
+```yaml
+runs:
+  damages:                     # single-region marginal damages
+    geography: ir
+    individual_region: USA.14.608
+    fair_aggregation: []
+    save_files: [uncollapsed_marginal_damages]
+    sectors:                   # per-run override; damage_function_path only
+      CAMEL_m0_c0.22:
+        damage_function_path: /coefficients/regional/CAMEL_m0_c0.22
+  discounting:                 # globe discount factors
+    geography: globe
+    fair_aggregation: []
+    save_files: [uncollapsed_discount_factors]
+
+scc:
+  marginal_damages_from: damages
+  discount_factors_from: discounting
+  discount_factors_sel: {ssp: [SSP2], model: IIASA GDP}
+  output: /results/regional_sccs
+```
+
+`menu: {...}` is read as a single run with no name. Everything after
+loading sees runs only.
+
+Where outputs go:
+
+- the unnamed run (a `menu` block) writes where it always has,
+  `{results}/{sector}/{pulse_year}/{mask}`;
+- a named run writes under its name,
+  `{results}/{run}/{sector}/{pulse_year}/{mask}`, however many runs
+  there are;
+- a run with `individual_region` adds the region as a last segment, so
+  single-region runs never share files.
+
+Rewriting a `menu` block as `runs` therefore moves its outputs, and
+`run --resume` will not find the old ones. Adding a second run to a
+`runs` config moves nothing. `combine` reads the `menu` layout and needs
+a `menu` block.
+
+A run's `sectors` entry overrides `damage_function_path` for that run
+only, so two runs can load different coefficients for the same sector.
+Validation checks each run separately. A message that holds for every
+run is reported once; a message only some runs raise is prefixed with
+their names.
+
+The `scc` command multiplies the marginal-damages run's uncollapsed
+marginal damages by the discount-factors run's uncollapsed discount
+factors and sums over year, once per sweep element of the damages run.
+The operation is fixed. Two steps come before it:
+
+- `discount_factors_sel` is passed to xarray `sel` on the factors. A
+  list keeps the dimension, a scalar drops it, and the factors then
+  broadcast over the damages' values of that dimension: above, the
+  IIASA GDP factors discount both GDP models' damages.
+- a scalar `region` coordinate on the damages (dscim leaves one under
+  `individual_region`) becomes a length-one dimension.
+
+Both `*_from` keys default to the unnamed run, so a `menu` config needs
+neither.
+
+From the command line, `-c runs.NAME.KEY=VALUE` sets one run's option,
+and `run --run NAME` executes only the named runs. For example, to run
+the discounting run once and then each region on SLURM:
+
+```shell
+dscim-cil run regional.yaml --run discounting
+dscim-cil run regional.yaml --run damages \
+  -c runs.damages.individual_region=$REGION
+dscim-cil scc regional.yaml -c runs.damages.individual_region=$REGION
 ```

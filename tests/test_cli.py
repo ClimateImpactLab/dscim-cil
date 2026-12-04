@@ -30,7 +30,7 @@ def test_dry_run_default_is_summary(tmp_path):
     assert "produced by `dscim-cil reduce CONFIG`" in result.output
     assert "blocked runs:" in result.output
     # summary, not per-run detail
-    assert "[1] sector=" not in result.output
+    assert "[1] run=default sector=" not in result.output
 
 
 def test_dry_run_verbose_gives_per_run_detail(tmp_path):
@@ -43,7 +43,7 @@ def test_dry_run_verbose_gives_per_run_detail(tmp_path):
 
     result = invoke("run", str(config_path), "--dry-run", "--verbose")
     assert result.exit_code == 0, result.output
-    assert "[1] sector=" in result.output
+    assert "[1] run=default sector=" in result.output
     assert f"in  [ok] {present}" in result.output
     assert "MISSING (external)" in result.output
     assert "uncollapsed_sccs.nc4" in result.output
@@ -52,8 +52,8 @@ def test_dry_run_verbose_gives_per_run_detail(tmp_path):
 def test_dry_run_runs_selection(tmp_path):
     result = invoke("run", str(EXAMPLES / "ssp.yaml"), "--dry-run", "--runs", "2")
     assert result.exit_code == 0, result.output
-    assert "[2] sector=" in result.output
-    assert "[1] sector=" not in result.output
+    assert "[2] run=default sector=" in result.output
+    assert "[1] run=default sector=" not in result.output
 
 
 def test_dry_run_missing_reduced_names_producer():
@@ -246,3 +246,59 @@ def test_rich_path_renders_plan_with_status_words(monkeypatch):
     # the status words carry the state without colour
     assert "[blocked-by-" in result.output
     assert "[missing]" in result.output
+
+
+def _two_run_yaml(tmp_path) -> pathlib.Path:
+    config = yaml.safe_load((EXAMPLES / "rff.yaml").read_text())
+    menu = config.pop("menu")
+    config["runs"] = {"damages": dict(menu), "discounting": dict(menu)}
+    config["scc"]["marginal_damages_from"] = "damages"
+    config["scc"]["discount_factors_from"] = "discounting"
+    path = tmp_path / "runs.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+def _run_count(output: str) -> int:
+    line = next(line for line in output.splitlines() if line.startswith("runs: "))
+    return int(line.split()[1])
+
+
+def test_run_selector_keeps_only_named_runs(tmp_path):
+    path = _two_run_yaml(tmp_path)
+    both = invoke("run", str(path), "--dry-run")
+    one = invoke("run", str(path), "--dry-run", "--run", "discounting")
+    assert both.exit_code == 0, both.output
+    assert one.exit_code == 0, one.output
+    assert _run_count(both.output) == 2 * _run_count(one.output)
+
+    unknown = invoke("run", str(path), "--dry-run", "--run", "nope")
+    assert unknown.exit_code == 1
+    assert "names no run" in unknown.output
+
+
+def test_conf_override_reaches_one_named_run(tmp_path):
+    path = _two_run_yaml(tmp_path)
+    result = invoke(
+        "defaults", str(path), "-c", "runs.damages.weitzman_parameter=[0.5]"
+    )
+    assert result.exit_code == 0, result.output
+    line = next(
+        line
+        for line in result.output.splitlines()
+        if line.startswith("weitzman_parameter")
+    )
+    assert "'damages': [0.5]" in line
+    assert "override" in line
+
+
+def test_menu_override_keeps_override_provenance():
+    result = invoke(
+        "defaults", str(EXAMPLES / "rff.yaml"), "-c", "menu.ext_end_year=2200"
+    )
+    assert result.exit_code == 0, result.output
+    line = next(
+        line for line in result.output.splitlines() if line.startswith("ext_end_year")
+    )
+    assert "2200" in line
+    assert "(override)" in line

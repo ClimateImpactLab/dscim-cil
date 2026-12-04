@@ -31,9 +31,12 @@ from dscim_cil.config import (
     config_provenance,
     epa_coefficient_file,
     expand_sweep,
+    fits,
     resolved_config,
     run_outputs,
+    run_settings,
     save_path_for,
+    sector_block,
 )
 
 __all__ = [
@@ -161,16 +164,18 @@ def preflight(config: dict, runs: list[Run]) -> None:
             f"supply ssp-range socioeconomics"
         )
 
-    menu = config.get("menu", {})
-    region = menu.get("individual_region")
-    if region is not None and region not in set(econ.region.values.tolist()):
-        errors.append(
-            f"individual_region {region!r} is not a region of econ file "
-            f"{econ_path}; dscim selects it from gdp and pop"
-        )
-    mapping = menu.get("country_mapping_path") or menu.get("country_ISOs")
-    if mapping and not os.path.exists(mapping):
-        errors.append(f"country mapping csv {mapping} does not exist")
+    names = list(dict.fromkeys(run.name for run in runs))
+    for name in names:
+        settings = run_settings(config, name)
+        region = settings.get("individual_region")
+        if region is not None and region not in set(econ.region.values.tolist()):
+            errors.append(
+                f"individual_region {region!r} is not a region of econ file "
+                f"{econ_path}; dscim selects it from gdp and pop"
+            )
+        mapping = settings.get("country_mapping_path") or settings.get("country_ISOs")
+        if mapping and not os.path.exists(mapping):
+            errors.append(f"country mapping csv {mapping} does not exist")
 
     fair_path = config["climate"]["gmst_fair_path"]
     try:
@@ -197,7 +202,9 @@ def preflight(config: dict, runs: list[Run]) -> None:
                 )
 
     base_period = config["climate"].get("base_period") or (2001, 2010)
-    horizon = menu.get("ext_end_year", 2300)
+    horizon = max(
+        run_settings(config, name).get("ext_end_year", 2300) for name in names
+    )
     fair_years = (int(fair.year.min()), int(fair.year.max()))
     if fair_years[0] > base_period[0] or fair_years[1] < horizon:
         errors.append(
@@ -209,15 +216,14 @@ def preflight(config: dict, runs: list[Run]) -> None:
             f"error) and discounting integrates to {horizon}"
         )
 
-    fit_runs = [
-        run
-        for run in runs
-        if "damage_function_path" not in config["sectors"][run.sector]
-    ]
+    fit_runs = [run for run in runs if fits(config, run.name, run.sector)]
     if mode == "ssp" and fit_runs:
         gmst_path = config["climate"].get("gmst_path")
         fit_start = min(run.pulse_year for run in fit_runs) - 2
-        fit_end = menu.get("ext_subset_end_year", 2099)
+        fit_end = max(
+            run_settings(config, run.name).get("ext_subset_end_year", 2099)
+            for run in fit_runs
+        )
         try:
             gmst_years = pd.read_csv(gmst_path)["year"]
         except (OSError, ValueError, KeyError) as error:
@@ -231,11 +237,9 @@ def preflight(config: dict, runs: list[Run]) -> None:
                     f"(pulse year minus 2 through ext_subset_end_year)"
                 )
 
-    coefficient_runs = [
-        run for run in runs if "damage_function_path" in config["sectors"][run.sector]
-    ]
+    coefficient_runs = [run for run in runs if run not in fit_runs]
     for run in coefficient_runs:
-        directory = config["sectors"][run.sector]["damage_function_path"]
+        directory = sector_block(config, run.name, run.sector)["damage_function_path"]
         dscim_file = _coefficient_file(directory, run)
         if os.path.exists(dscim_file):
             continue
@@ -277,8 +281,8 @@ def build_kwargs(config: dict, run: Run) -> dict:
     ``StackedDamages.cut`` iterates it unguarded.
     """
     climate_config = dict(config["climate"])
-    menu = config.get("menu", {})
-    block = config["sectors"][run.sector]
+    settings = run_settings(config, run.name)
+    block = sector_block(config, run.name, run.sector)
     mode = config["mode"]
 
     factors = climate_config.pop("gas_conversions", None)
@@ -301,7 +305,7 @@ def build_kwargs(config: dict, run: Run) -> dict:
         "save_path": save_path_for(config, run),
         "eta": run.eta,
         "rho": run.rho,
-        "subset_dict": menu.get("subset_dict") or {},
+        "subset_dict": settings.get("subset_dict") or {},
     }
     if mode == "ssp":
         kwargs["fair_dims"] = list(run.fair_dims)
@@ -315,8 +319,8 @@ def build_kwargs(config: dict, run: Run) -> dict:
         )
 
     for key in _MENU_PASSTHROUGH:
-        if key in menu and key != "subset_dict":
-            kwargs[key] = menu[key]
+        if key in settings and key != "subset_dict":
+            kwargs[key] = settings[key]
     return kwargs
 
 
@@ -365,6 +369,7 @@ def _write_metadata(
     dscim_version = _versions().get("dscim", "not installed")
     record = {
         "run": {
+            "name": run.name,
             "sector": run.sector,
             "pulse_year": run.pulse_year,
             "recipe": run.recipe,
@@ -417,8 +422,8 @@ def execute(
     for run in runs:
         outputs = run_outputs(config, run)
         label = (
-            f"{run.sector} {run.pulse_year} {run.recipe}/{run.discounting} "
-            f"eta={run.eta} rho={run.rho}"
+            f"{run.label} {run.sector} {run.pulse_year} "
+            f"{run.recipe}/{run.discounting} eta={run.eta} rho={run.rho}"
         )
         if resume and outputs and all(os.path.exists(p) for p in outputs):
             lines.append(f"skipped (outputs exist): {label}")
@@ -510,9 +515,9 @@ def reduce_all(config: dict) -> list[str]:
             ]
         )
     sectors = [
-        name
-        for name in config["sweep"]["sectors"]
-        if "damage_function_path" not in config["sectors"][name]
+        sector
+        for sector in config["sweep"]["sectors"]
+        if any(fits(config, name, sector) for name in config["runs"])
     ]
     etas = sorted({pair[0] for pair in config["sweep"]["eta_rho"]})
     library = config["paths"]["reduced_damages_library"]

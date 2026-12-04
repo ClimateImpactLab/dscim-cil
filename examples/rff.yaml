@@ -59,9 +59,9 @@ sweep:
   # masks: / fair_dims: axes are a validation error in rff mode.
 
 # Consumed by `dscim-cil scc`: compose SCCs from the uncollapsed
-# outputs, deflate, and collapse across runid. damages_from and
-# discounting_from may point at a different results root, e.g.
-# territorial-US damages against global discounting.
+# outputs, deflate, and collapse across runid. With named runs (a runs
+# block instead of menu), marginal_damages_from and
+# discount_factors_from name the two runs.
 scc:
   deflator: 1.012094        # explicit factor; e.g. 113.648/112.29 is the
                             # 2019->2020 USD conversion dscim-facts-epa uses

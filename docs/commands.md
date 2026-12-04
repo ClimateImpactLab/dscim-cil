@@ -142,7 +142,7 @@ root: /work
 
 ## run
 
-Expands the sweep and executes menu runs. `--dry-run` first prints the
+Expands the sweep over every run and executes them. `--dry-run` first prints the
 settings the sweep will use, marking which values came from the config
 and which are dscim defaults, then summarizes the expanded runs:
 
@@ -162,7 +162,7 @@ settings:
   sector                     labor                                  (config)
   weitzman_parameter         [0.1]                                  (config)
 mode: ssp
-runs: 1  (1 sectors x 1 pulse_years x 1 menu pairs x 1 eta_rho x 1 masks x 1 fair_dims)
+runs: 1  (1 run settings x 1 sectors x 1 pulse_years x 1 menu pairs x 1 eta_rho x 1 masks x 1 fair_dims)
 missing inputs: none
 outputs: 2 files, 0 already exist
 blocked runs: 0 of 1 (missing inputs)
@@ -185,13 +185,16 @@ Processing SCC calculation ...
 Saving /work/results/labor/2020/unmasked/adding_up_euler_ramsey_eta2.0_rho0.0001_scc.nc4
 Saving /work/results/labor/2020/unmasked/adding_up_euler_ramsey_eta2.0_rho0.0001_uncollapsed_sccs.nc4
 Results available: /work/results/labor/2020/unmasked
-completed: labor 2020 adding_up/euler_ramsey eta=2.0 rho=0.0001 (metadata: /work/results/labor/2020/unmasked/adding_up_euler_ramsey_eta2.0_rho0.0001_run_metadata.yaml)
+completed: default labor 2020 adding_up/euler_ramsey eta=2.0 rho=0.0001 (metadata: /work/results/labor/2020/unmasked/adding_up_euler_ramsey_eta2.0_rho0.0001_run_metadata.yaml)
 ```
 
 `--resume` skips runs whose outputs already exist; `--recipe` and
 `--discounting` narrow the sweep from the command line. The flags
 replace the sweep block, not the config: data paths, sectors and menu
-options always live in the config file.
+options always live in the config file. In a config with a `runs`
+block, `--run NAME` (repeatable) executes only the named runs; the
+whole config is still validated (see
+[Named runs](config.md#named-runs)).
 
 ## sum-sectors
 
@@ -245,5 +248,7 @@ $ dscim-cil scc config.yml
 completed: /work/scghgs/CAMEL_test/2020/unmasked/risk_aversion_euler_ramsey_eta2.0_rho0.0001_scghg.nc4
 ```
 
-`scc.damages_from` and `scc.discounting_from` compose across runs:
-marginal damages from one run, discount factors from another.
+With named runs, `scc.marginal_damages_from` and
+`scc.discount_factors_from` name the run that gives each factor, and
+`scc.discount_factors_sel` selects on the discount factors first (see
+[Named runs](config.md#named-runs)).

@@ -1,17 +1,18 @@
 """Compose SCCs from uncollapsed run outputs.
 
-The SCC is the year-summed product of uncollapsed marginal damages and
-discount factors, deflated and collapsed over the uncertainty
-dimension. ``scc.damages_from`` and ``scc.discounting_from`` may point
-at different result roots, e.g. territorial-US damages against global
-discounting. Needs xarray but not dscim.
+The SCC is the year-summed product of one run's uncollapsed marginal
+damages and another run's uncollapsed discount factors, deflated and
+collapsed over the uncertainty dimension. ``scc.marginal_damages_from``
+and ``scc.discount_factors_from`` name the two runs (both default to the
+single run of a ``menu:`` config), e.g. single-region damages against
+globe discounting. Needs xarray but not dscim.
 """
 
 import os
 
 import xarray as xr
 
-from dscim_cil.config import Run, expand_sweep, output_path, save_path_for
+from dscim_cil.config import Run, output_path, scc_output_path, scc_pairs
 
 __all__ = ["compose"]
 
@@ -26,10 +27,6 @@ def _only_var(dataset: xr.Dataset) -> xr.DataArray:
     return dataset[names[0]]
 
 
-def _run_file(root: str, config: dict, run: Run, artifact: str) -> str:
-    return output_path({**config, "paths": {"results": root}}, run, artifact)
-
-
 def _collapse_dim(data: xr.DataArray) -> str | None:
     for candidate in ("runid", "simulation"):
         if candidate in data.dims:
@@ -37,44 +34,51 @@ def _collapse_dim(data: xr.DataArray) -> str | None:
     return None
 
 
-def compose(config: dict, runs: list[Run] | None = None) -> list[str]:
-    """Compose, deflate, and collapse SCCs for every run.
+def _open_product(config: dict, run: Run, product: str) -> tuple[str, xr.DataArray]:
+    path = output_path(config, run, product)
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"{path} is missing; run `dscim-cil run` for run {run.label!r} "
+            f"(with {product} in its save_files) first"
+        )
+    return path, _only_var(xr.open_dataset(path))
 
-    Each SCC is the sum over years of uncollapsed marginal damages times
-    uncollapsed discount factors, multiplied by ``scc.deflator``, then
-    collapsed per ``scc.collapse`` (``mean``, ``certainty_equivalent``,
-    or ``none``). Writes ``{recipe}_{discounting}_eta{eta}_rho{rho}_scghg.nc4``
-    under ``scc.output``. Returns one status line per run, naming the file
-    written. Raises FileNotFoundError when a run output is missing and
-    ValueError when the collapse cannot be applied to the data.
+
+def compose(config: dict, runs: list[Run] | None = None) -> list[str]:
+    """Compose, deflate, and collapse SCCs for every damages run.
+
+    Each SCC is the sum over years of the marginal-damages run's
+    uncollapsed marginal damages times the discount-factors run's
+    uncollapsed discount factors (see ``scc_pairs``), multiplied by
+    ``scc.deflator``, then collapsed per ``scc.collapse`` (``mean``,
+    ``certainty_equivalent``, or ``none``).
+
+    Two fixed steps come before the product. The factors are selected
+    with ``scc.discount_factors_sel`` (xarray ``sel``; a list keeps the
+    dimension, a scalar drops it and so broadcasts over the damages'
+    values of it). A scalar ``region`` coordinate on the damages, which
+    dscim leaves under ``individual_region``, becomes a length-one
+    dimension.
+
+    Writes one file per damages run at ``scc_output_path``. Returns one
+    status line per file. Raises FileNotFoundError when a run output is
+    missing and ValueError when the collapse cannot be applied.
     """
     scc_config = config["scc"]
-    if runs is None:
-        runs = expand_sweep(config)
-    results = config["paths"]["results"]
-    damages_root = scc_config.get("damages_from") or results
-    discounting_root = scc_config.get("discounting_from") or results
     deflator = scc_config.get("deflator", 1.0)
     collapse = scc_config.get("collapse", "none")
-    output_root = scc_config["output"]
+    selection = scc_config.get("discount_factors_sel") or {}
 
     lines = []
-    for run in runs:
-        damages_file = _run_file(
-            damages_root, config, run, "uncollapsed_marginal_damages"
+    for damages_run, factors_run in scc_pairs(config, runs):
+        damages_file, damages = _open_product(
+            config, damages_run, "uncollapsed_marginal_damages"
         )
-        factors_file = _run_file(
-            discounting_root, config, run, "uncollapsed_discount_factors"
-        )
-        for path in (damages_file, factors_file):
-            if not os.path.exists(path):
-                raise FileNotFoundError(
-                    f"{path} is missing; run `dscim-cil run` (with "
-                    f"uncollapsed_marginal_damages and "
-                    f"uncollapsed_discount_factors in save_files) first"
-                )
-        damages = _only_var(xr.open_dataset(damages_file))
-        factors = _only_var(xr.open_dataset(factors_file))
+        _, factors = _open_product(config, factors_run, "uncollapsed_discount_factors")
+        if selection:
+            factors = factors.sel(**selection)
+        if "region" in damages.coords and "region" not in damages.dims:
+            damages = damages.expand_dims("region")
         scc = (damages * factors).sum("year") * deflator
 
         if collapse == "mean":
@@ -87,12 +91,10 @@ def compose(config: dict, runs: list[Run] | None = None) -> list[str]:
                 )
             scc = scc.mean(dim)
         elif collapse == "certainty_equivalent":
-            scc = _certainty_equivalent(config, run, scc)
+            scc = _certainty_equivalent(config, factors_run, scc)
 
-        base = save_path_for({**config, "paths": {"results": output_root}}, run)
-        os.makedirs(base, exist_ok=True)
-        stem = f"{run.recipe}_{run.discounting}_eta{run.eta}_rho{run.rho}"
-        target = os.path.join(base, f"{stem}_scghg.nc4")
+        target = scc_output_path(config, damages_run)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
         scc.to_dataset(name="scghg").to_netcdf(target)
         lines.append(f"completed: {target}")
     return lines
@@ -103,7 +105,8 @@ def _certainty_equivalent(config: dict, run: Run, scc: xr.DataArray) -> xr.DataA
 
     Weights each draw by ``(gcnp / pop) ** -eta`` at the pulse year,
     normalized to mean one, then averages
-    (dscim-facts-epa scghg_utils.py:352-357).
+    (dscim-facts-epa scghg_utils.py:352-357). ``gcnp`` is
+    global_consumption_no_pulse from ``run``, the discount-factors run.
     """
     if "runid" not in scc.dims:
         raise ValueError(
@@ -111,15 +114,7 @@ def _certainty_equivalent(config: dict, run: Run, scc: xr.DataArray) -> xr.DataA
             "and needs a runid dimension; use collapse: mean for "
             "simulation-based runs"
         )
-    gcnp_file = _run_file(
-        config["paths"]["results"], config, run, "global_consumption_no_pulse"
-    )
-    if not os.path.exists(gcnp_file):
-        raise FileNotFoundError(
-            f"{gcnp_file} is missing; certainty_equivalent needs "
-            f"global_consumption_no_pulse in menu.save_files"
-        )
-    gcnp = _only_var(xr.open_dataset(gcnp_file))
+    _, gcnp = _open_product(config, run, "global_consumption_no_pulse")
 
     econ_path = config["econ"]["path"]
     econ = (

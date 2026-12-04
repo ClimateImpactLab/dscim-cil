@@ -6,6 +6,7 @@ from dscim_cil.config import (
     apply_overrides,
     expand_sweep,
     load_config,
+    normalize_config,
     render_plan,
     validate_config,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "apply_overrides",
     "expand_sweep",
     "load_config",
+    "normalize_config",
     "render_plan",
     "validate_config",
 ]
