@@ -517,11 +517,76 @@ def write_ecs_mask(path) -> str:
     return target
 
 
-def write_regional_coefficients(path, *, recipe, discounting, eta, rho) -> str:
+def write_gmsl_fair(path, *, pulse_years: tuple[int, ...] = (PULSE_YEAR,)) -> str:
+    """Write the FaIR GMSL file, the companion of ``write_fair``.
+
+    Variables ``{,medianparams_}{control,pulse}_gmsl`` on the same
+    coordinates as the temperature file, which dscim merges with the
+    GMST anomalies (simple_storage.py Climate.anomalies). GMSL is read
+    as given, not rebased.
+    """
+    simulations = [0, 1]
+    ramp = 0.05 + 0.95 * (FAIR_YEARS - 2001) / 300.0
+    control = np.stack(
+        [
+            np.stack([ramp * (1.0 + 0.3 * ri + 0.1 * si) for si in simulations])
+            for ri in range(len(RCPS))
+        ]
+    )[:, :, None, :]
+    control = np.broadcast_to(
+        control, (len(RCPS), len(simulations), len(GASES), len(FAIR_YEARS))
+    )
+    pulse = np.stack(
+        [control + 0.001 * (year <= FAIR_YEARS) for year in pulse_years], axis=-1
+    )
+    ds = xr.Dataset(
+        {
+            "control_gmsl": (("rcp", "simulation", "gas", "year"), control),
+            "pulse_gmsl": (("rcp", "simulation", "gas", "year", "pulse_year"), pulse),
+            "medianparams_control_gmsl": (("rcp", "gas", "year"), control[:, 0]),
+            "medianparams_pulse_gmsl": (
+                ("rcp", "gas", "year", "pulse_year"),
+                pulse[:, 0],
+            ),
+        },
+        coords={
+            "rcp": RCPS,
+            "simulation": simulations,
+            "gas": GASES,
+            "year": FAIR_YEARS,
+            "pulse_year": list(pulse_years),
+        },
+    )
+    target = str(path / "gmsl_fair.nc")
+    ds.to_netcdf(target)
+    return target
+
+
+def write_country_mapping(path) -> str:
+    """Write the ISO to MatchedISO csv dscim loads when one is passed.
+
+    StackedDamages reads it at construction under any geography
+    (simple_storage.py StackedDamages.__init__); only geography country
+    uses it.
+    """
+    frame = pd.DataFrame({"ISO": REGIONS, "MatchedISO": [r.upper() for r in REGIONS]})
+    target = str(path / "country_mapping.csv")
+    frame.to_csv(target, index=False)
+    return target
+
+
+def write_regional_coefficients(
+    path, *, recipe, discounting, eta, rho, gmsl: bool = False
+) -> str:
     """Write region-indexed coefficients, as the regional notebook does.
 
     One anomaly quadratic per impact region, region r2 twice as damaging,
-    so a single-region run can be told apart from a global one.
+    so a single-region run can be told apart from a global one. With
+    ``gmsl``, a GMSL quadratic too, for the formula
+    ``damages ~ -1 + anomaly + np.power(anomaly, 2) + gmsl + np.power(gmsl, 2)``.
+    Damages stay near 1% of a region's consumption (``write_econ``):
+    damages above consumption would put every year in the Weitzman
+    bottom-coded branch, where marginal damages vanish.
     """
     import pathlib
 
@@ -532,12 +597,10 @@ def write_regional_coefficients(path, *, recipe, discounting, eta, rho) -> str:
     trend = xr.DataArray(
         1.0 + 0.001 * (years - PULSE_YEAR), coords={"year": years}, dims="year"
     )
-    ds = xr.Dataset(
-        {
-            "anomaly": 1e9 * scale * trend,
-            "np.power(anomaly, 2)": 5e8 * scale * trend,
-        }
-    )
+    terms = {"anomaly": 1e6, "np.power(anomaly, 2)": 5e5}
+    if gmsl:
+        terms |= {"gmsl": 2e6, "np.power(gmsl, 2)": 1e6}
+    ds = xr.Dataset({name: value * scale * trend for name, value in terms.items()})
     target = (
         directory
         / f"{recipe}_{discounting}_eta{eta}_rho{rho}_damage_function_coefficients.nc4"

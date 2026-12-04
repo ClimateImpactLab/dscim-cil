@@ -1,0 +1,80 @@
+# regional-scc step 3 under dscim-cil: BASE/regional-scc/2026-11-12/scripts/3_ir_sccs.py
+# as one config. Two named runs over one sweep element (CAMEL_m0_c0.22, pulse
+# 2020, adding_up/euler_ramsey, eta 1.0, rho 0.0001):
+#   damages      the ir menu of 3_ir_sccs.py:99-133. Its region is not set here:
+#                each array task passes -c runs.damages.individual_region=REGION.
+#   discounting  the globe menu of 3_ir_sccs.py:164-197.
+# The scc block is 3_ir_sccs.py:200,207, the same selection included
+# (see dscim-cil-notes/REGIONAL-discount-factors.md: it is reproduced as is).
+# Inputs are read only; writes go only under $BR (paths.results, scc.output).
+#
+# Differences from the script that do not change the two factors it reads:
+# - fair_aggregation is [] and save_files names the one product each run
+#   feeds. The script reads uncollapsed_marginal_damages and
+#   uncollapsed_discount_factors as attributes and saves nothing; neither
+#   depends on fair_aggregation (main_recipe.py uncollapsed_*), so the five
+#   collapsed SCCs order_plate would otherwise compute per run are skipped.
+# - ce_path is not passed: with damage_function_path set, dscim never reads
+#   reduced damages (order_plate loads points only when fitting).
+
+mode: ssp
+
+climate:   # master-CAMEL_m0_c0.22_etas.yaml AR6_ssp_climate, verbatim
+  gases: [CO2_Fossil]
+  gmsl_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/coastal_gmsl_v0.20.zarr
+  gmst_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/GMTanom_all_temp_2001_2010_smooth.csv
+  gmst_fair_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/AR6/ar6_fair162_sim_and_medianparams_control_pulse_2020-2030-2040-2050-2060-2070-2080_emis_conc_rf_temp_lambdaeff_emissions-driven_naturalfix_v4.0.nc
+  gmsl_fair_path: /project/cil/gcp/integration/gmsl_pulse_fixed.nc4
+  damages_pulse_conversion_path: /project/cil/sacagawea_shares/gcp/integration/rff/climate/stacked/conversion_v5.02_Jan222022.nc4
+  ecs_mask_path: /project/cil/sacagawea_shares/gcp/integration/float32/dscim_input_data/climate/AR6/masks/parameter_filters_truncate_ECS_v4.0.nc
+  emission_scenarios: [ssp245, ssp370]
+
+econ:
+  path: /project/cil/gcp/integration_replication/inputs/econ/raw/integration-econ-bc39.zarr
+
+paths:
+  results: /project/cil/home_dirs/scadavidsanchez/projects/dscim_harmonize/baseline/regional-scc/2026-12-03/results
+
+sectors:
+  CAMEL_m0_c0.22:
+    formula: "damages ~ -1 + anomaly + np.power(anomaly, 2) + gmsl + np.power(gmsl, 2)"
+    # the globe coefficients, 3_ir_sccs.py:174
+    damage_function_path: /project/cil/gcp/integration_replication_new_eta/results/AR6_ssp/CAMEL_m0_c0.22/2020/unmasked
+
+runs:
+  damages:
+    geography: ir
+    country_ISOs: /project/cil/gcp/integration_country/matched_CIL_ISO.csv
+    subset_dict: {ssp: [SSP2, SSP3, SSP4]}
+    discrete_discounting: false
+    weitzman_parameter: [0.1, 0.01, 0.05, 0.001, 0.0001]
+    fair_aggregation: []
+    save_files: [uncollapsed_marginal_damages]
+    sectors:
+      CAMEL_m0_c0.22:
+        # the regional coefficients, 3_ir_sccs.py:109
+        damage_function_path: /project/cil/gcp/integration_country/CAMEL_m0_c0.22
+  discounting:
+    geography: globe
+    subset_dict: {ssp: [SSP2, SSP3, SSP4]}
+    discrete_discounting: false
+    weitzman_parameter: [0.1, 0.01, 0.05, 0.001, 0.0001]
+    fair_aggregation: []
+    save_files: [uncollapsed_discount_factors]
+
+sweep:
+  sectors: [CAMEL_m0_c0.22]
+  pulse_years: [2020]
+  menu_pairs:
+    - {recipe: adding_up, discounting: euler_ramsey}
+  eta_rho: [[1.0, 0.0001]]
+  masks: [null]
+  fair_dims: [[simulation]]
+
+scc:
+  marginal_damages_from: damages
+  discount_factors_from: discounting
+  discount_factors_sel: {ssp: [SSP2], model: IIASA GDP}   # 3_ir_sccs.py:200
+  collapse: none
+  deflator: 1.0
+  output: /project/cil/home_dirs/scadavidsanchez/projects/dscim_harmonize/baseline/regional-scc/2026-12-03/scc

@@ -1,0 +1,76 @@
+# regional-scc step 3 on generated fixtures: the settings of ir_sccs.yml over
+# the tiny inputs tests/fixture_factory.py writes, so the run takes seconds and
+# needs no cluster. The lines marked "differs from ir_sccs.yml" are the only
+# changes. The numbers it produces are not regional-scc's SCCs.
+# Paths are relative to the data directory regional_scc.ipynb generates; run
+# the commands from there. As on the cluster, the region comes from the
+# command line: -c runs.damages.individual_region=r2.
+
+mode: ssp
+
+climate:
+  gases: [CO2_Fossil]
+  # differs from ir_sccs.yml: gmst_path and gmsl_path feed only the
+  # damage-function fit, and both runs read precomputed coefficients, so
+  # dscim never opens them and the fixtures do not include them.
+  gmsl_path: ""
+  gmst_path: ""
+  gmst_fair_path: fair.nc                       # differs from ir_sccs.yml: fixture file
+  gmsl_fair_path: gmsl_fair.nc                  # differs from ir_sccs.yml: fixture file
+  damages_pulse_conversion_path: conversion.nc  # differs from ir_sccs.yml: fixture file
+  # differs from ir_sccs.yml: the sweep masks nothing (masks: [null]), so
+  # dscim never opens the mask file
+  ecs_mask_path: null
+  emission_scenarios: [rcp45, rcp85]            # differs from ir_sccs.yml: the fixture scenarios
+
+econ:
+  path: econ.zarr                               # differs from ir_sccs.yml: fixture file, regions r1 and r2
+
+paths:
+  results: results                              # differs from ir_sccs.yml
+
+sectors:
+  CAMEL_m0_c0.22:
+    formula: "damages ~ -1 + anomaly + np.power(anomaly, 2) + gmsl + np.power(gmsl, 2)"
+    # differs from ir_sccs.yml: generated globe coefficients
+    damage_function_path: globe_coefficients/CAMEL_m0_c0.22/2020/unmasked
+
+runs:
+  damages:
+    geography: ir
+    country_ISOs: country_mapping.csv           # differs from ir_sccs.yml: fixture file
+    subset_dict: {ssp: [SSP2, SSP3]}            # differs from ir_sccs.yml: the fixtures carry SSP2 and SSP3 only
+    discrete_discounting: false
+    weitzman_parameter: [0.1, 0.01, 0.05, 0.001, 0.0001]
+    fair_aggregation: []
+    save_files: [uncollapsed_marginal_damages]
+    sectors:
+      CAMEL_m0_c0.22:
+        # differs from ir_sccs.yml: generated regional coefficients
+        damage_function_path: regional_coefficients
+  discounting:
+    geography: globe
+    subset_dict: {ssp: [SSP2, SSP3]}            # differs from ir_sccs.yml: the fixtures carry SSP2 and SSP3 only
+    discrete_discounting: false
+    weitzman_parameter: [0.1, 0.01, 0.05, 0.001, 0.0001]
+    fair_aggregation: []
+    save_files: [uncollapsed_discount_factors]
+
+sweep:
+  sectors: [CAMEL_m0_c0.22]
+  pulse_years: [2020]
+  menu_pairs:
+    - {recipe: adding_up, discounting: euler_ramsey}
+  eta_rho: [[1.0, 0.0001]]
+  masks: [null]
+  fair_dims: [[simulation]]
+
+scc:
+  marginal_damages_from: damages
+  discount_factors_from: discounting
+  # differs from ir_sccs.yml: the fixture models are m1 and m2, and m1 takes
+  # the place of IIASA GDP
+  discount_factors_sel: {ssp: [SSP2], model: m1}
+  collapse: none
+  deflator: 1.0
+  output: scc                                   # differs from ir_sccs.yml
