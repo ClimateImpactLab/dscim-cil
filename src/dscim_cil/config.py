@@ -31,6 +31,7 @@ __all__ = [
     "Input",
     "PlanStep",
     "Run",
+    "adding_up_store",
     "apply_overrides",
     "apply_selectors",
     "config_provenance",
@@ -1079,14 +1080,29 @@ def epa_coefficient_file(directory: str, run: Run) -> str:
     return os.path.join(directory, stem)
 
 
+def adding_up_store(library: str, reduction: str, eta: float) -> str:
+    """Return the adding_up store dscim reads for one reduction.
+
+    dscim opens ``adding_up_{reduction}_eta{eta}.zarr`` when it exists
+    and otherwise the un-suffixed ``adding_up_{reduction}.zarr``
+    (simple_storage.py adding_up_store). When neither exists this
+    names the un-suffixed store, the one ``dscim-cil reduce`` writes.
+    """
+    suffixed = os.path.join(library, f"adding_up_{reduction}_eta{eta}.zarr")
+    if os.path.exists(suffixed):
+        return suffixed
+    return os.path.join(library, f"adding_up_{reduction}.zarr")
+
+
 def run_inputs(config: dict, run: Run) -> list[Input]:
     """List a run's input files with their producers.
 
     gmsl inputs appear only for sectors whose formula has a gmsl term.
-    Reduced-damage names follow dscim main:
-    ``adding_up_{cc,no_cc}.zarr`` and
-    ``risk_aversion_{cc,no_cc}_eta{eta}.zarr``
-    (simple_storage.py:387,414); equity reads the risk_aversion files.
+    Reduced-damage stores are the ones dscim opens: see
+    ``adding_up_store`` for adding_up, and
+    ``risk_aversion_{cc,no_cc}_eta{eta}.zarr`` for risk_aversion
+    (simple_storage.py risk_aversion_damages); equity reads the
+    risk_aversion files.
     """
     climate = config["climate"]
     uses_gmsl = _sector_uses_gmsl(config, run.sector)
@@ -1140,16 +1156,16 @@ def run_inputs(config: dict, run: Run) -> list[Input]:
     else:
         library = os.path.join(config["paths"]["reduced_damages_library"], run.sector)
         if run.recipe == "adding_up":
-            names = ["adding_up_cc.zarr", "adding_up_no_cc.zarr"]
-        else:
-            names = [
-                f"risk_aversion_cc_eta{run.eta}.zarr",
-                f"risk_aversion_no_cc_eta{run.eta}.zarr",
+            paths = [
+                adding_up_store(library, reduction, run.eta)
+                for reduction in ("cc", "no_cc")
             ]
-        entries += [
-            Input(os.path.join(library, name), "reduced damages", "reduce")
-            for name in names
-        ]
+        else:
+            paths = [
+                os.path.join(library, f"risk_aversion_{reduction}_eta{run.eta}.zarr")
+                for reduction in ("cc", "no_cc")
+            ]
+        entries += [Input(path, "reduced damages", "reduce") for path in paths]
 
     seen: dict[str, Input] = {}
     for entry in entries:

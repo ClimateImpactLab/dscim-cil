@@ -259,15 +259,22 @@ def test_preflight_rejects_uninstalled_discounting(tmp_path):
         runner.preflight(config, [fake])
 
 
-def test_preflight_names_suffixed_adding_up_convention(tmp_path):
+def test_preflight_accepts_eta_suffixed_adding_up_library(tmp_path):
+    from dscim_cil.config import run_inputs
+
     config = fixture_factory.ssp_fixture_config(tmp_path, etas=(2.0,))
-    library = tmp_path / "other_convention" / "labor"
+    library = tmp_path / "suffixed_only" / "labor"
     library.mkdir(parents=True)
-    (library / "adding_up_cc_eta2.0.zarr").mkdir()
-    config["paths"]["reduced_damages_library"] = str(tmp_path / "other_convention")
+    for reduction in ("cc", "no_cc"):
+        (library / f"adding_up_{reduction}_eta2.0.zarr").mkdir()
+    config["paths"]["reduced_damages_library"] = str(tmp_path / "suffixed_only")
     runs = expand_sweep(config)
-    with pytest.raises(runner.PreflightError, match="harmonize"):
-        runner.preflight(config, runs)
+    runner.preflight(config, runs)
+    reduced = [i.path for i in run_inputs(config, runs[0]) if i.producer == "reduce"]
+    assert [os.path.basename(p) for p in reduced] == [
+        "adding_up_cc_eta2.0.zarr",
+        "adding_up_no_cc_eta2.0.zarr",
+    ]
 
 
 def _regional_config(tmp_path, region: str) -> dict:

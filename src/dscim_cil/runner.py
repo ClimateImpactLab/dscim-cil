@@ -122,7 +122,7 @@ def preflight(config: dict, runs: list[Run]) -> None:
     the FaIR file, FaIR coverage of base_period through ext_end_year
     (an uncovered base period yields all-NaN results with no error),
     GMST coverage of the fit window, discounting membership in the
-    installed dscim's DISCOUNT_TYPES, reduced-damage naming, and the
+    installed dscim's DISCOUNT_TYPES, coefficient-file naming, and the
     regional settings (individual_region in the econ file, the country
     mapping csv).
     """
@@ -264,23 +264,6 @@ def preflight(config: dict, runs: list[Run]) -> None:
                 f"({importlib.metadata.version('dscim')}); its "
                 f"DISCOUNT_TYPES: {list(MainRecipe.DISCOUNT_TYPES)}"
             )
-
-    if mode == "ssp":
-        library = config.get("paths", {}).get("reduced_damages_library", "")
-        for run in fit_runs:
-            if run.recipe != "adding_up":
-                continue
-            sector_dir = os.path.join(library, run.sector)
-            plain = os.path.join(sector_dir, "adding_up_cc.zarr")
-            suffixed = os.path.join(sector_dir, f"adding_up_cc_eta{run.eta}.zarr")
-            if not os.path.exists(plain) and os.path.exists(suffixed):
-                errors.append(
-                    f"{sector_dir} holds eta-suffixed adding_up zarrs "
-                    f"({os.path.basename(suffixed)}), the convention of "
-                    f"dscim's harmonize branch; the installed dscim reads "
-                    f"adding_up_cc.zarr (simple_storage.py:387); re-reduce "
-                    f"with this dscim or rename the files"
-                )
 
     if errors:
         raise PreflightError(errors)
@@ -498,8 +481,11 @@ def sum_sectors(config: dict) -> list[str]:
 def reduce_all(config: dict) -> list[str]:
     """Run reduce_damages for the swept fit sectors.
 
-    adding_up takes ``eta=None`` (dscim asserts it,
-    preprocessing.py:85-88); risk_aversion runs once per swept eta.
+    adding_up takes ``eta=None``, which writes the un-suffixed
+    ``adding_up_{reduction}.zarr``; dscim reads
+    ``adding_up_{reduction}_eta{eta}.zarr`` first and falls back to it
+    (simple_storage.py adding_up_store). risk_aversion runs once per
+    swept eta.
     ``reduce_damages`` reads a precomputed ``gdppc`` variable from the
     socioeconomics file (preprocessing.py:30-36), which the menu runs do
     not need, and re-reads the config file from disk.
