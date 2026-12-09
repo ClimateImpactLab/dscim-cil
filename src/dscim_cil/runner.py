@@ -51,7 +51,7 @@ __all__ = [
 ]
 
 # The dscim commit the test suite runs against.
-TESTED_DSCIM_COMMIT = "a4a67d5f"
+TESTED_DSCIM_COMMIT = "072f27d4"
 
 logger = logging.getLogger(__name__)
 

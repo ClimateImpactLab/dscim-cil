@@ -24,7 +24,7 @@ That script writes 15 files under `ir_sccs_eta1.0/CAMEL_m0_c0.22/regions/`. Elev
 
 ## Environment
 
-dscim is pinned to [a4a67d5fa890cc17e65fa11167dd5122aa19e23c](https://github.com/ClimateImpactLab/dscim/commit/a4a67d5fa890cc17e65fa11167dd5122aa19e23c) on [integrate-reduce-etas-generalize-df-fit](https://github.com/ClimateImpactLab/dscim/tree/integrate-reduce-etas-generalize-df-fit), in the `run` extra of `pyproject.toml`. The reference ran 9e0d6180, a commit since lost to a history rewrite; on the code this config reaches, the two differ only in comments.
+dscim is pinned to [072f27d424b20da6771447371c6d02e08dc6642e](https://github.com/ClimateImpactLab/dscim/commit/072f27d424b20da6771447371c6d02e08dc6642e) on [integrate-reduce-etas-generalize-df-fit](https://github.com/ClimateImpactLab/dscim/tree/integrate-reduce-etas-generalize-df-fit), in the `run` extra of `pyproject.toml`. Its code is identical to a4a67d5f, the commit the cluster env was built with and the jobs ran, which a later rewrite of the branch's commit messages and CHANGELOG replaced. The reference ran 9e0d6180, a commit lost to an earlier history rewrite; on the code this config reaches, it differs from the pin only in comments.
 
 The cluster env, `envs/dscim-cil-regional-a4a67d5f`, is separate from the labor one. It takes labor's pin set and moves the six packages whose versions differ in the reference env to the reference's: cftime 1.6.5, scipy 1.15.2, statsmodels 0.14.4, pyogrio 0.11.1, pyproj 3.7.2 and shapely 2.1.2. Its build script fails on any version that differs from the reference env other than dscim, whose commit it checks instead.
 

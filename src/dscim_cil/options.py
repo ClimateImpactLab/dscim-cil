@@ -984,7 +984,7 @@ _OPTIONS = (
     ),
     # ------------------------------------------------------------------
     # Regional surface. Not on dscim main @ 6a1f4d7e; cited against the
-    # pinned commit a4a67d5f (integrate-reduce-etas-generalize-df-fit).
+    # pinned commit 072f27d4 (integrate-reduce-etas-generalize-df-fit).
     # ------------------------------------------------------------------
     Option(
         "geography",
@@ -992,7 +992,7 @@ _OPTIONS = (
         "regions, ir keeps them, country aggregates them to countries.",
         ("fit", "fair", "discount"),
         None,
-        "a4a67d5f main_recipe.py:135,228 (MainRecipe.__init__, "
+        "072f27d4 main_recipe.py:135,228 (MainRecipe.__init__, "
         "normalize_geography); simple_storage.py:11 GEOGRAPHIES",
         values=(
             _v("globe"),
@@ -1003,7 +1003,7 @@ _OPTIONS = (
                 status="removed",
                 reason="Deprecated alias of globe in dscim; dscim-cil takes "
                 "the canonical spelling only.",
-                citation="a4a67d5f simple_storage.py normalize_geography",
+                citation="072f27d4 simple_storage.py normalize_geography",
                 restriction="specification",
             ),
         ),
@@ -1014,7 +1014,7 @@ _OPTIONS = (
         "regional-SCC fan-out sets one per job.",
         ("fit", "fair"),
         None,
-        "a4a67d5f main_recipe.py:136,238-247 (ignored with a warning under globe)",
+        "072f27d4 main_recipe.py:136,238-247 (ignored with a warning under globe)",
     ),
     Option(
         "country_mapping_path",
@@ -1022,7 +1022,7 @@ _OPTIONS = (
         "MatchedISO); required under geography country.",
         ("fit", "fair"),
         None,
-        "a4a67d5f main_recipe.py:137,231-233; simple_storage.py "
+        "072f27d4 main_recipe.py:137,231-233; simple_storage.py "
         "resolve_country_mapping_path",
     ),
     Option(
@@ -1031,7 +1031,7 @@ _OPTIONS = (
         "DeprecationWarning.",
         ("fit", "fair"),
         None,
-        "a4a67d5f simple_storage.py resolve_country_mapping_path",
+        "072f27d4 simple_storage.py resolve_country_mapping_path",
     ),
 )
 
