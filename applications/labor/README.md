@@ -22,7 +22,7 @@ Checks both configs, runs `fixture_ols.yml` from inputs to SCC, and gives the re
 
 ## Environment
 
-dscim is pinned to [a4a67d5fa890cc17e65fa11167dd5122aa19e23c](https://github.com/ClimateImpactLab/dscim/commit/a4a67d5fa890cc17e65fa11167dd5122aa19e23c) on [integrate-reduce-etas-generalize-df-fit](https://github.com/ClimateImpactLab/dscim/tree/integrate-reduce-etas-generalize-df-fit), in the `run` extra of `pyproject.toml`. The reference ran an earlier build of the same branch, identical in code, and the Midway3 env kept every third-party version of the reference env.
+dscim is pinned to [072f27d424b20da6771447371c6d02e08dc6642e](https://github.com/ClimateImpactLab/dscim/commit/072f27d424b20da6771447371c6d02e08dc6642e) on [integrate-reduce-etas-generalize-df-fit](https://github.com/ClimateImpactLab/dscim/tree/integrate-reduce-etas-generalize-df-fit), in the `run` extra of `pyproject.toml`. The reference and the Midway3 runs used earlier builds of the same branch, identical in code, and the Midway3 env kept every third-party version of the reference env.
 
 ## Comparison
 
